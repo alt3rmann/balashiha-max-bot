@@ -93,6 +93,7 @@ async def handle_update(session: AsyncSession, update: dict[str, Any], client: M
     """Process one MAX update. Side effects: DB writes + optional API replies."""
     update_type = update.get("update_type") or update.get("type") or ""
     sender_id, sender = _sender(update)
+    logger.info("received update type=%s sender=%s", update_type or "unknown", sender_id)
 
     if sender_id is None:
         logger.info("update without sender (type=%s); ignored", update_type)
@@ -116,7 +117,8 @@ async def handle_update(session: AsyncSession, update: dict[str, Any], client: M
 
     if client is not None and client.token:
         try:
-            await client.send_message(user_id=sender_id, text=reply)
+            result = await client.send_message(user_id=sender_id, text=reply)
+            logger.info("reply sent to %s result=%s", sender_id, result)
         except Exception:
             logger.exception("failed to send reply to %s", sender_id)
     else:

@@ -52,6 +52,7 @@ async def _process_inbox_background(session_factory) -> None:
 
     async with session_factory() as session:
         stats = await inbox.process_pending(session, client=MaxApiClient())
+    logger.info("inbox background pass: %s", stats)
     if stats["failed"]:
         logger.warning("inbox background pass: %s", stats)
 
