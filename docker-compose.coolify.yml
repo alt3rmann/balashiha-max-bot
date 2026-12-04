@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: balashiha
+      POSTGRES_USER: balashiha
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - balashiha_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U balashiha -d balashiha"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      MAX_BOT_TOKEN: ${MAX_BOT_TOKEN}
+      MAX_BOT_LINK: ${MAX_BOT_LINK:-}
+      MAX_API_BASE_URL: ${MAX_API_BASE_URL:-https://platform-api2.max.ru}
+      MAX_WEBHOOK_SECRET: ${MAX_WEBHOOK_SECRET}
+      DATABASE_URL: postgresql+asyncpg://balashiha:${POSTGRES_PASSWORD}@postgres:5432/balashiha
+      GOOGLE_SHEETS_CREDENTIALS_FILE: ${GOOGLE_SHEETS_CREDENTIALS_FILE:-}
+      GOOGLE_SHEETS_SPREADSHEET_ID: ${GOOGLE_SHEETS_SPREADSHEET_ID}
+      GOOGLE_SHEETS_WORKSHEET_GID: ${GOOGLE_SHEETS_WORKSHEET_GID:-1808552344}
+      GOOGLE_SHEETS_WORKSHEET_NAME: ${GOOGLE_SHEETS_WORKSHEET_NAME:-}
+      REMINDER_POLL_SECONDS: ${REMINDER_POLL_SECONDS:-60}
+      REMINDER_LEAD_MINUTES: ${REMINDER_LEAD_MINUTES:-1440}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "worker.py"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      MAX_BOT_TOKEN: ${MAX_BOT_TOKEN}
+      MAX_API_BASE_URL: ${MAX_API_BASE_URL:-https://platform-api2.max.ru}
+      DATABASE_URL: postgresql+asyncpg://balashiha:${POSTGRES_PASSWORD}@postgres:5432/balashiha
+      GOOGLE_SHEETS_CREDENTIALS_FILE: ${GOOGLE_SHEETS_CREDENTIALS_FILE:-}
+      GOOGLE_SHEETS_SPREADSHEET_ID: ${GOOGLE_SHEETS_SPREADSHEET_ID}
+      GOOGLE_SHEETS_WORKSHEET_GID: ${GOOGLE_SHEETS_WORKSHEET_GID:-1808552344}
+      GOOGLE_SHEETS_WORKSHEET_NAME: ${GOOGLE_SHEETS_WORKSHEET_NAME:-}
+      REMINDER_POLL_SECONDS: ${REMINDER_POLL_SECONDS:-60}
+      REMINDER_LEAD_MINUTES: ${REMINDER_LEAD_MINUTES:-1440}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  balashiha_pgdata:
