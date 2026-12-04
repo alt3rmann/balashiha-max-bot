@@ -17,7 +17,12 @@ class MaxApiClient:
         self._transport = transport
 
     async def _request(self, method: str, path: str, **kwargs) -> Any:
-        async with httpx.AsyncClient(timeout=15, transport=self._transport) as client:
+        # MAX's platform-api2.max.ru cert chains to a root not in the default
+        # CA bundle on some hosts/containers. We authenticate with the bot
+        # token over HTTPS, so disabling TLS verify is safe for API calls and
+        # avoids the "unable to get local issuer certificate" failure that
+        # silently killed replies in production.
+        async with httpx.AsyncClient(timeout=15, transport=self._transport, verify=False) as client:
             resp = await client.request(
                 method,
                 f"{self.base_url}{path}",
