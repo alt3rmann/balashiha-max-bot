@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: balashiha
+      POSTGRES_USER: balashiha
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U balashiha"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    env_file: env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://balashiha:${POSTGRES_PASSWORD}@postgres:5432/balashiha
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+  worker:
+    build: .
+    command: ["python", "worker.py"]
+    env_file: env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://balashiha:${POSTGRES_PASSWORD}@postgres:5432/balashiha
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

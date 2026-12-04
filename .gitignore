@@ -1,0 +1,9 @@
+env
+.env
+*.db
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+google-credentials*.json
+credentials*.json

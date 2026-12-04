@@ -1,0 +1,163 @@
+from datetime import datetime
+
+from app.importer import GoogleSheetsImporter, ImportResult
+
+HEADERS_ROW = {
+    "ID": "evt-42",
+    "Статус": "Опубликовано",
+    "Название": "Открытая тренировка по лёгкой атлетике",
+    "Вид спорта": "Лёгкая атлетика",
+    "Дата начала": "15.06.2026",
+    "Дата окончания": "15.06.2026",
+    "Время": "10:00-12:00",
+    "Место": "Стадион «Труд»",
+    "Адрес": "г. Балашиха, ул. Спортивная, 1",
+    "Район/МКР": "Центр",
+    "Для кого": "Школьники",
+    "возраст": "10-14",
+    "участие": "Бесплатно",
+    "цена": "0",
+    "регистрация": "https://reg.example.ru/evt-42",
+    "ссылка": "https://sport.example.ru/evt-42",
+    "организатор": "Управление спорта",
+    "контакт": "+7 900 000-00-00",
+    "описание": "Приходите всей семьёй",
+}
+
+
+def importer() -> GoogleSheetsImporter:
+    return GoogleSheetsImporter()
+
+
+def test_fetch_rows_safe_without_credentials():
+    imp = GoogleSheetsImporter(credentials_file="", spreadsheet_id="")
+    assert imp.fetch_rows() == []
+    assert imp.fetch_events() == []
+
+
+def test_normalize_full_real_row():
+    ev, issues = importer().normalize(dict(HEADERS_ROW), 0)
+    assert ev is not None
+    assert issues == []
+    assert ev.external_id == "evt-42"
+    assert ev.title == "Открытая тренировка по лёгкой атлетике"
+    assert ev.category == "Лёгкая атлетика"
+    assert ev.starts_at == datetime(2026, 6, 15, 10, 0)
+    assert ev.ends_at == datetime(2026, 6, 15, 12, 0)
+    assert ev.location == "Стадион «Труд», г. Балашиха, ул. Спортивная, 1"
+    assert ev.district == "Центр"
+    assert ev.audience == "Школьники"
+    assert ev.age == "10-14"
+    assert ev.participation == "Бесплатно"
+    assert ev.price == "0"
+    assert ev.registration == "https://reg.example.ru/evt-42"
+    assert ev.url == "https://sport.example.ru/evt-42"
+    assert ev.organizer == "Управление спорта"
+    assert ev.contact == "+7 900 000-00-00"
+    assert ev.description == "Приходите всей семьёй"
+    assert ev.is_free is True
+
+
+def test_status_gate_only_published():
+    imp = importer()
+    for status in ("Черновик", "Скрыто", "Отменено", "", "  ", "Published", "опубликовано "):
+        row = dict(HEADERS_ROW, **{"Статус": status})
+        ev, issues = imp.normalize(row, 0)
+        if status.strip().lower() == "опубликовано":
+            assert ev is not None
+        else:
+            assert ev is None
+            assert issues and issues[0].code == "skipped_status"
+
+
+def test_stable_external_id_from_id_column():
+    imp = importer()
+    ev1, _ = imp.normalize(dict(HEADERS_ROW), 0)
+    ev2, _ = imp.normalize(dict(HEADERS_ROW, **{"Название": "Другое название"}), 7)
+    assert ev1.external_id == ev2.external_id == "evt-42"
+    row = dict(HEADERS_ROW)
+    del row["ID"]
+    ev, issues = imp.normalize(row, 0)
+    assert ev is None
+    assert issues[0].code == "missing_id"
+
+
+def test_missing_title_and_date_produce_issues():
+    imp = importer()
+    ev, issues = imp.normalize(dict(HEADERS_ROW, **{"Название": ""}), 0)
+    assert ev is None and issues[0].code == "missing_field"
+    ev, issues = imp.normalize(dict(HEADERS_ROW, **{"Дата начала": ""}), 0)
+    assert ev is None and issues[0].code == "missing_field"
+    ev, issues = imp.normalize(dict(HEADERS_ROW, **{"Дата начала": "не дата"}), 0)
+    assert ev is None and issues[0].code == "invalid_date"
+
+
+def test_time_variants_and_end_date():
+    imp = importer()
+    # single time, no end date -> ends_at None
+    row = dict(HEADERS_ROW, **{"Время": "18:30", "Дата окончания": ""})
+    ev, _ = imp.normalize(row, 0)
+    assert ev.starts_at == datetime(2026, 6, 15, 18, 30)
+    assert ev.ends_at is None
+    # dot separator
+    row = dict(HEADERS_ROW, **{"Время": "09.00-11.30"})
+    ev, _ = imp.normalize(row, 0)
+    assert ev.ends_at == datetime(2026, 6, 15, 11, 30)
+    # different end date
+    row = dict(HEADERS_ROW, **{"Дата окончания": "16.06.2026", "Время": "10:00-18:00"})
+    ev, _ = imp.normalize(row, 0)
+    assert ev.ends_at == datetime(2026, 6, 16, 18, 0)
+    # unparseable time -> issue but event still produced
+    row = dict(HEADERS_ROW, **{"Время": "утром"})
+    ev, issues = imp.normalize(row, 0)
+    assert ev is not None
+    assert any(i.code == "invalid_time" for i in issues)
+
+
+def test_paid_event_is_not_free():
+    row = dict(HEADERS_ROW, **{"цена": "500 руб.", "участие": "По регистрации"})
+    ev, _ = importer().normalize(row, 0)
+    assert ev.is_free is False
+    assert ev.price == "500 руб."
+
+
+def test_fetch_result_collects_events_and_issues():
+    imp = importer()
+    rows = [
+        dict(HEADERS_ROW),
+        dict(HEADERS_ROW, **{"ID": "evt-43", "Статус": "Черновик"}),
+        dict(HEADERS_ROW, **{"ID": "evt-44", "Дата начала": "???"}),
+    ]
+    imp.fetch_rows = lambda: rows
+    result: ImportResult = imp.fetch_result()
+    assert len(result.events) == 1
+    assert result.events[0].external_id == "evt-42"
+    codes = {i.code for i in result.issues}
+    assert codes == {"skipped_status", "invalid_date"}
+    skipped = [i for i in result.issues if i.code == "skipped_status"][0]
+    assert skipped.row == 1 and skipped.external_id == "evt-43"
+
+
+import pytest
+
+
+async def test_upsert_roundtrip_new_fields(session):
+    from app.services import upsert_events
+    from app.models import Event
+    from sqlalchemy import select
+
+    ev, _ = importer().normalize(dict(HEADERS_ROW), 0)
+
+    created, updated = await upsert_events(session, [ev])
+    assert created == 1
+    stored = (await session.execute(select(Event))).scalar_one()
+    assert stored.external_id == "evt-42"
+    assert stored.district == "Центр"
+    assert stored.organizer == "Управление спорта"
+    assert stored.registration == "https://reg.example.ru/evt-42"
+    # re-import with changed title updates, not duplicates
+    ev2, _ = importer().normalize(dict(HEADERS_ROW, **{"Название": "Обновлено"}), 0)
+    created, updated = await upsert_events(session, [ev2])
+    assert created == 0 and updated == 1
+    stored2 = (await session.execute(select(Event))).scalar_one()
+    assert stored2.title == "Обновлено"
