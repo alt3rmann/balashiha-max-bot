@@ -30,7 +30,7 @@ def importer() -> GoogleSheetsImporter:
 
 
 def test_fetch_rows_safe_without_credentials():
-    imp = GoogleSheetsImporter(credentials_file="", spreadsheet_id="")
+    imp = GoogleSheetsImporter(csv_url="", credentials_file="", spreadsheet_id="")
     assert imp.fetch_rows() == []
     assert imp.fetch_events() == []
 
@@ -138,7 +138,124 @@ def test_fetch_result_collects_events_and_issues():
     assert skipped.row == 1 and skipped.external_id == "evt-43"
 
 
+import csv as _csv
+import io as _io
+
+import httpx
 import pytest
+
+from app.importer import google_sheets as gs
+
+
+# --------------------------------------------------------------------- #
+# public CSV mode (httpx, no Google Cloud)
+# --------------------------------------------------------------------- #
+
+CSV_HEADERS = [
+    "ID", "Статус", "Название", "Вид спорта", "Дата начала", "Дата окончания",
+    "Время", "Место", "Адрес", "Район/МКР", "Для кого", "Возраст от",
+    "Возраст до", "Участие", "Цена (руб.)", "Нужна регистрация",
+    "Ссылка на регистрацию", "Организатор", "Контакт для вопросов",
+    "Описание (короткое)", "Источник", "Обновлено", "Ответственный",
+]
+
+# Mirrors the real first data row: empty ID, lowercase 'опубликовано',
+# datetime leaked into 'Вид спорта'.
+CSV_ROW_NO_ID = [
+    "", "опубликовано", "Мир игр", "03.12.2026     12:00-15:00", "03.12.2026",
+    "03.12.2026", "12:00", "Ледовый дворец", "ул. Парковая, 2", "Центр",
+    "взрослые", "18", "99", "бесплатно", "0", "нет", "", "СК Союз",
+    "79254470670", "Описание", "Источник", "", "Ответственный",
+]
+
+CSV_ROW_OK = [
+    "evt-1", "Опубликовано", "Турнир", "Настольные игры", "03.12.2026",
+    "03.12.2026", "12:00-15:00", "Дворец", "ул. Парковая, 2", "Центр",
+    "взрослые", "18", "99", "бесплатно", "0", "да",
+    "https://reg.example.ru", "СК Союз", "79254470670", "Описание",
+    "Источник", "", "Ответственный",
+]
+
+
+def make_csv(*rows: list[str]) -> bytes:
+    buf = _io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow(CSV_HEADERS)
+    w.writerows(rows)
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def csv_importer(monkeypatch, status=200, body=None):
+    """Importer wired to an in-memory httpx responder."""
+    imp = GoogleSheetsImporter(csv_url="https://sheets.example/pub?output=csv")
+
+    def fake_get(url, timeout=None, follow_redirects=False):
+        request = httpx.Request("GET", url)
+        return httpx.Response(status, content=body or b"", request=request)
+
+    monkeypatch.setattr(gs.httpx, "get", fake_get)
+    return imp
+
+
+def test_csv_fetch_rows_parses_dict_reader(monkeypatch):
+    imp = csv_importer(monkeypatch, body=make_csv(CSV_ROW_OK))
+    rows = imp.fetch_rows()
+    assert len(rows) == 1
+    assert rows[0]["ID"] == "evt-1"
+    assert rows[0]["Статус"] == "Опубликовано"
+
+
+def test_csv_fetch_http_error_is_structured_issue(monkeypatch):
+    imp = csv_importer(monkeypatch, status=500, body=b"boom")
+    result = imp.fetch_result()
+    assert result.events == []
+    assert any(i.code == "fetch_error" for i in result.issues)
+
+
+def test_csv_fetch_network_error_is_structured_issue(monkeypatch):
+    imp = GoogleSheetsImporter(csv_url="https://sheets.example/pub?output=csv")
+
+    def boom(url, timeout=None, follow_redirects=False):
+        raise httpx.ConnectError("no route", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(gs.httpx, "get", boom)
+    result = imp.fetch_result()
+    assert result.events == []
+    assert any(i.code == "fetch_error" for i in result.issues)
+
+
+def test_csv_url_takes_priority_over_credentials(monkeypatch):
+    imp = csv_importer(monkeypatch, body=make_csv(CSV_ROW_OK))
+    imp.credentials_file = "/nonexistent/sa.json"
+    imp.spreadsheet_id = "abc"
+    assert imp.fetch_rows()[0]["ID"] == "evt-1"
+
+
+def test_real_row_empty_id_lowercase_status_gives_missing_id(monkeypatch):
+    imp = csv_importer(monkeypatch, body=make_csv(CSV_ROW_NO_ID))
+    result = imp.fetch_result()
+    assert result.events == []
+    assert len(result.issues) == 1
+    assert result.issues[0].code == "missing_id"
+    assert result.issues[0].row == 0
+
+
+def test_csv_full_row_imports_and_datetime_category_guarded():
+    imp = GoogleSheetsImporter()
+    row = dict(zip(CSV_HEADERS, CSV_ROW_OK))
+    ev, issues = imp.normalize(row, 0)
+    assert ev is not None and issues == []
+    assert ev.external_id == "evt-1"
+    assert ev.age == "18-99"
+    assert ev.price == "0"
+    assert ev.is_free is True
+
+    row_no_id = dict(zip(CSV_HEADERS, CSV_ROW_NO_ID))
+    row_no_id["ID"] = "evt-2"  # reach normalization past the id gate
+    ev, issues = imp.normalize(row_no_id, 3)
+    assert ev is not None
+    assert ev.category is None
+    assert any(i.code == "category_is_datetime" for i in issues)
 
 
 async def test_upsert_roundtrip_new_fields(session):

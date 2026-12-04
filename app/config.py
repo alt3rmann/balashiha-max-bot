@@ -16,6 +16,7 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite+aiosqlite:///./balashiha.db"
 
+    google_sheets_csv_url: str = ""
     google_sheets_credentials_file: str = ""
     google_sheets_spreadsheet_id: str = ""
     google_sheets_worksheet_name: str = ""

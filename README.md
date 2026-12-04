@@ -48,4 +48,6 @@ docker compose up --build
 
 ## Google Sheets
 
-Задать `GOOGLE_SHEETS_CREDENTIALS_FILE` (service account JSON) и `GOOGLE_SHEETS_SPREADSHEET_ID`. Ожидаемые колонки (ru/en): название/title, описание, место/адрес, категория, дата/start, конец/end, ссылка, бесплатно/free. Без credentials импорт — безопасный no-op с warning в логе.
+Production-режим без Google Cloud: задать `GOOGLE_SHEETS_CSV_URL` — публичный CSV-export URL таблицы (File → Share → Publish to web → CSV). Импортер скачивает его по HTTP с таймаутом, разбирает через `csv.DictReader` (utf-8-sig). Статус сравнивается case-insensitive с trim («опубликовано» и «Опубликовано» проходят). Ошибки загрузки возвращаются как структурированные `ImportIssue` (`fetch_error`/`parse_error`), импорт не падает.
+
+Fallback: если `GOOGLE_SHEETS_CSV_URL` не задан, используется gspread + service account (`GOOGLE_SHEETS_CREDENTIALS_FILE` + `GOOGLE_SHEETS_SPREADSHEET_ID`, опциональный `GOOGLE_SHEETS_WORKSHEET_GID`) — требует `pip install gspread`. Без URL и credentials импорт — безопасный no-op с warning в логе.

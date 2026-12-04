@@ -1,13 +1,16 @@
+import csv
+import io
 import logging
 import re
 from datetime import datetime
 from typing import Any
 
+import httpx
 from pydantic import ValidationError
 
 from ..config import settings
 from ..schemas import EventIn
-from .base import ImportIssue, Importer
+from .base import ImportIssue, Importer, ImportResult
 
 logger = logging.getLogger(__name__)
 
@@ -28,19 +31,24 @@ COLUMN_MAP: dict[str, tuple[str, ...]] = {
     "address": ("адрес", "address"),
     "district": ("район/мкр", "район", "мкр", "district", "микрорайон"),
     "audience": ("для кого", "audience", "для кого/возраст"),
+    "age_from": ("возраст от", "age from"),
+    "age_to": ("возраст до", "age to"),
     "age": ("возраст", "age", "возрастная категория"),
     "participation": ("участие", "participation", "формат участия"),
-    "price": ("цена", "price", "стоимость", "cost"),
-    "registration": ("регистрация", "registration"),
+    "price": ("цена", "price", "стоимость", "cost", "цена (руб.)"),
+    "registration": ("регистрация", "registration", "ссылка на регистрацию"),
     "url": ("ссылка", "url", "link"),
     "organizer": ("организатор", "organizer"),
-    "contact": ("контакт", "contact", "контакты", "телефон", "phone"),
-    "description": ("описание", "description"),
+    "contact": ("контакт", "contact", "контакты", "телефон", "phone", "контакт для вопросов"),
+    "description": ("описание", "description", "описание (короткое)"),
 }
 
 _FREE_TOKENS = ("бесплатно", "free", "0", "0.0", "без оплаты", "не требуется", "-", "—")
 _TIME_RANGE_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})\s*$")
 _TIME_SINGLE_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*$")
+_DATETIME_LIKE_RE = re.compile(r"^\s*\d{1,2}[./]\d{1,2}[./]\d{2,4}\s+\d{1,2}[:.]\d{2}")
+
+CSV_FETCH_TIMEOUT = 30.0
 
 
 def _key(header: Any) -> str:
@@ -48,25 +56,60 @@ def _key(header: Any) -> str:
 
 
 class GoogleSheetsImporter(Importer):
-    """Reads the real events worksheet via gspread + service account.
+    """Reads the real events worksheet.
 
-    Safe without credentials: fetch_rows returns [] and logs a warning.
-    Credentials are loaded only from the configured service-account JSON file,
-    never from env vars / env file, and are never logged or returned.
-    Worksheet is selected by configured gid (preferred) or name, not .sheet1.
+    Primary mode: public CSV export URL (GOOGLE_SHEETS_CSV_URL) fetched over
+    plain HTTP — no Google Cloud / service account needed. Fallback mode:
+    gspread + service account when csv_url is not configured but credentials
+    are. Fully safe without either: fetch_rows returns [] and logs a warning.
+
+    Fetch failures are surfaced as structured ImportIssue records via
+    fetch_result() (last_fetch_issues), not raised.
     """
 
     def __init__(
         self,
+        csv_url: str | None = None,
         credentials_file: str | None = None,
         spreadsheet_id: str | None = None,
         worksheet_gid: int | None = None,
         worksheet_name: str | None = None,
     ):
+        self.csv_url = csv_url if csv_url is not None else settings.google_sheets_csv_url
         self.credentials_file = credentials_file or settings.google_sheets_credentials_file
         self.spreadsheet_id = spreadsheet_id or settings.google_sheets_spreadsheet_id
         self.worksheet_gid = worksheet_gid if worksheet_gid is not None else settings.google_sheets_worksheet_gid
         self.worksheet_name = worksheet_name or settings.google_sheets_worksheet_name
+        self.last_fetch_issues: list[ImportIssue] = []
+
+    def fetch_result(self) -> ImportResult:
+        result = super().fetch_result()
+        result.issues = self.last_fetch_issues + result.issues
+        return result
+
+    # ------------------------------------------------------------------ #
+    # fetch: public CSV over HTTP
+    # ------------------------------------------------------------------ #
+
+    def _fetch_csv_rows(self) -> list[dict]:
+        try:
+            resp = httpx.get(self.csv_url, timeout=CSV_FETCH_TIMEOUT, follow_redirects=True)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            self.last_fetch_issues.append(
+                ImportIssue(row=-1, code="fetch_error", message=f"CSV fetch failed: {exc}")
+            )
+            logger.warning("Google Sheets CSV fetch failed: %s", exc)
+            return []
+        text = resp.content.decode("utf-8-sig")
+        try:
+            return list(csv.DictReader(io.StringIO(text)))
+        except csv.Error as exc:
+            self.last_fetch_issues.append(
+                ImportIssue(row=-1, code="parse_error", message=f"CSV parse failed: {exc}")
+            )
+            logger.warning("Google Sheets CSV parse failed: %s", exc)
+            return []
 
     def _worksheet(self, spreadsheet):
         if self.worksheet_gid is not None:
@@ -76,6 +119,9 @@ class GoogleSheetsImporter(Importer):
         return spreadsheet.sheet1
 
     def fetch_rows(self) -> list[dict]:
+        self.last_fetch_issues = []
+        if self.csv_url:
+            return self._fetch_csv_rows()
         if not self.credentials_file or not self.spreadsheet_id:
             logger.warning("Google Sheets credentials/spreadsheet not configured; skipping import")
             return []
@@ -113,7 +159,7 @@ class GoogleSheetsImporter(Importer):
         get = lambda f: self._cell(lowered, f)  # noqa: E731
 
         external_id = get("id")
-        status = (get("status") or "").lower()
+        status = (get("status") or "").strip().lower()
 
         # Only "Опубликовано" is published. Everything else — draft, hidden,
         # cancelled, empty — is skipped, not treated as an error.
@@ -217,19 +263,41 @@ class GoogleSheetsImporter(Importer):
         participation = get("participation")
         is_free = self._is_free(price, participation)
 
+        # Some real rows leak a "DD.MM.YYYY HH:MM-.." datetime into the
+        # "Вид спорта" column — keep it as a soft issue, don't break import.
+        category = get("category")
+        if category and _DATETIME_LIKE_RE.match(category):
+            issues.append(
+                ImportIssue(
+                    row=index, code="category_is_datetime",
+                    message=f"category looks like a datetime {category!r}; set to empty",
+                    external_id=external_id, field="category", value=category,
+                )
+            )
+            category = None
+
+        # "Возраст от"/"Возраст до" pair is combined into a single age range.
+        age = get("age")
+        if not age:
+            age_from, age_to = get("age_from"), get("age_to")
+            if age_from and age_to:
+                age = f"{age_from}-{age_to}"
+            else:
+                age = age_from or age_to
+
         payload: dict[str, Any] = {
             "external_id": external_id,
             "title": title,
             "description": get("description"),
             "location": location,
-            "category": get("category"),
+            "category": category,
             "starts_at": starts_at,
             "ends_at": ends_at,
             "url": get("url"),
             "is_free": is_free,
             "district": get("district"),
             "audience": get("audience"),
-            "age": get("age"),
+            "age": age,
             "price": price,
             "participation": participation,
             "registration": get("registration"),
