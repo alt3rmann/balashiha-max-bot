@@ -1,45 +1,31 @@
-"""Webhook update handler for the events bot MVP.
+"""Webhook update handler for the events bot.
 
 Parses MAX update payloads defensively (the upstream schema may evolve),
-dispatches text commands, and never raises on malformed input.
+dispatches text commands and message_callback button taps. All screens are
+built by app.bot.ui; this module only does I/O + dispatch.
 """
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import services
+from ..config import settings
+from . import ui
 from .client import MaxApiClient
 
 logger = logging.getLogger(__name__)
 
-HELP = (
-    "Бот мероприятий Балашихи. Команды:\n"
-    "/events — ближайшие мероприятия\n"
-    "/events <категория> — фильтр по категории\n"
-    "/fav <id> — добавить в избранное\n"
-    "/favorites — моё избранное\n"
-    "/subscribe [категория] — подписка на новые события\n"
-    "/remind <id> — напомнить за 24 часа до начала\n"
-    "/report <текст> — сообщить об ошибке\n"
-    "/help — справка"
-)
 
-
-def _fmt_events(events) -> str:
-    if not events:
-        return "Мероприятий пока нет."
-    lines = []
-    for ev in events:
-        when = ev.starts_at.strftime("%d.%m.%Y %H:%M")
-        lines.append(f"{services.event_ref(ev)} | {ev.title} — {when}" + (f" | {ev.location}" if ev.location else ""))
-    return "\n".join(lines)
-
+# ---------- update parsing ----------
 
 def _sender(update: dict[str, Any]) -> tuple[int | None, dict[str, Any]]:
+    """Resolve the acting user from message.sender / update.user / callback.user."""
     msg = update.get("message") or {}
-    sender = msg.get("sender") or update.get("user") or {}
+    cb = update.get("callback") or {}
+    sender = msg.get("sender") or update.get("user") or cb.get("user") or {}
     uid = sender.get("user_id") or sender.get("id")
     try:
         return int(uid), sender
@@ -53,40 +39,158 @@ def _text(update: dict[str, Any]) -> str:
     return (body.get("text") or msg.get("text") or "").strip()
 
 
-async def _handle_command(session: AsyncSession, text: str, user) -> str:
+# ---------- reply builders (pure logic, side effects in caller) ----------
+
+async def _events_screen(session: AsyncSession, offset: int, category: str | None = None):
+    events = await services.list_events(session, category=category, limit=ui.PAGE_SIZE + 1, offset=offset)
+    has_more = len(events) > ui.PAGE_SIZE
+    return ui.events_list_view(events[: ui.PAGE_SIZE], offset, has_more)
+
+
+async def _favorites_screen(session: AsyncSession, user, offset: int):
+    events = await services.list_favorites(session, user)
+    page = events[offset : offset + ui.FAV_PAGE_SIZE]
+    return ui.favorites_list_view(page, offset, offset + ui.FAV_PAGE_SIZE < len(events))
+
+
+async def _do_favorite(session: AsyncSession, user, ref: str) -> str:
+    event = await services.get_event_by_user_ref(session, ref)
+    if event is None:
+        return "Событие не найдено."
+    ok = await services.add_favorite(session, user, event.id)
+    return "Добавлено в избранное ⭐" if ok else "Уже в избранном."
+
+
+async def _do_remind(session: AsyncSession, user, ref: str) -> str:
+    event = await services.get_event_by_user_ref(session, ref)
+    if event is None:
+        return "Событие не найдено."
+    fire_at = event.starts_at - timedelta(minutes=settings.reminder_lead_minutes)
+    await services.schedule_reminder(session, user, event.id, fire_at)
+    return "Напомним за день до начала ⏰"
+
+
+async def _subs_screen(session: AsyncSession, user):
+    categories = await services.list_categories(session)
+    subs = await services.list_subscriptions(session, user)
+    return ui.subscriptions_menu(categories, subs)
+
+
+async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, list | None]:
+    """Text commands — kept working, now returning (text, attachments)."""
     parts = text.split(maxsplit=1)
     cmd = parts[0].lower().lstrip("/")
     arg = parts[1].strip() if len(parts) > 1 else ""
 
     if cmd in ("start", "help"):
-        return HELP
+        return ui.main_menu()
     if cmd == "events":
-        events = await services.list_events(session, category=arg or None)
-        return _fmt_events(events)
+        return await _events_screen(session, 0, category=arg or None)
     if cmd == "fav" and arg:
-        event = await services.get_event_by_user_ref(session, arg)
-        if event is None:
-            return "Событие не найдено."
-        ok = await services.add_favorite(session, user, event.id)
-        return "Добавлено в избранное." if ok else "Уже в избранном."
+        return await _do_favorite(session, user, arg), None
     if cmd == "favorites":
-        return _fmt_events(await services.list_favorites(session, user))
+        return await _favorites_screen(session, user, 0)
     if cmd == "subscribe":
         await services.add_subscription(session, user, arg or None)
-        return f"Подписка оформлена{': ' + arg if arg else ' на все события'}."
+        return f"Подписка оформлена{': ' + arg if arg else ' на все события'} 🔔", None
+    if cmd == "subscriptions":
+        return await _subs_screen(session, user)
     if cmd == "remind" and arg:
-        event = await services.get_event_by_user_ref(session, arg)
+        return await _do_remind(session, user, arg), None
+    if cmd == "report":
+        if arg:
+            await services.add_error_report(session, user, arg)
+            return "Спасибо, отчёт отправлен ✅", None
+        return "Напиши сообщение вида: /report <что не так>", None
+    return "Не понял команду. Кнопка «❓ Помощь» в меню подскажет, что я умею.", ui.main_menu()[1]
+
+
+async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user) -> tuple[str | None, str | None, list | None]:
+    """Resolve a callback payload.
+
+    Returns (notification, message_or_None, attachments_or_None). `message` set
+    means the tapped message is edited in place; notification-only actions
+    leave it None.
+    """
+    action, arg = ui.parse_payload(callback.get("payload"))
+
+    if action == "menu":
+        text, att = ui.main_menu()
+        return None, text, att
+    if action == "help":
+        text, att = ui.help_screen()
+        return None, text, att
+    if action == "ev:list":
+        try:
+            offset = int(arg or 0)
+        except ValueError:
+            offset = 0
+        text, att = await _events_screen(session, max(0, offset))
+        return None, text, att
+    if action == "fav:list":
+        try:
+            offset = int(arg or 0)
+        except ValueError:
+            offset = 0
+        text, att = await _favorites_screen(session, user, max(0, offset))
+        return None, text, att
+    if action == "ev:view":
+        event = await services.get_event_by_user_ref(session, arg or "")
         if event is None:
-            return "Событие не найдено."
-        from datetime import timedelta
-        from ..config import settings
-        fire_at = event.starts_at - timedelta(minutes=settings.reminder_lead_minutes)
-        await services.schedule_reminder(session, user, event.id, fire_at)
-        return "Напоминание установлено."
-    if cmd == "report" and arg:
-        await services.add_error_report(session, user, arg)
-        return "Спасибо, отчёт отправлен."
-    return "Неизвестная команда. /help — справка."
+            return "Событие не найдено.", None, None
+        text, att = ui.event_card(event)
+        return None, text, att
+    if action == "ev:fav":
+        return await _do_favorite(session, user, arg or ""), None, None
+    if action == "ev:rem":
+        return await _do_remind(session, user, arg or ""), None, None
+    if action == "sub:menu":
+        text, att = await _subs_screen(session, user)
+        return None, text, att
+    if action == "sub:list":
+        subs = await services.list_subscriptions(session, user)
+        text, att = ui.my_subscriptions_view(subs)
+        return None, text, att
+    if action == "sub:all":
+        await services.add_subscription(session, user, None)
+        return "Подписан на все новые события 🔔", None, None
+    if action == "sub:cat":
+        try:
+            idx = int(arg or 0)
+        except ValueError:
+            idx = -1
+        categories = await services.list_categories(session)
+        if 0 <= idx < len(categories):
+            cat = categories[idx]
+            await services.add_subscription(session, user, cat)
+            return f"Подписан на «{cat}» 🔔", None, None
+        return "Категория не найдена.", None, None
+
+    logger.info("unknown callback payload: %r", callback.get("payload"))
+    return "Кнопка устарела — открой меню заново.", None, None
+
+
+# ---------- transport ----------
+
+async def _send(client: MaxApiClient, sender_id: int, text: str, attachments: list | None) -> None:
+    try:
+        if attachments:
+            result = await client.send_message(user_id=sender_id, text=text, attachments=attachments)
+        else:
+            result = await client.send_message(user_id=sender_id, text=text)
+        logger.info("reply sent to %s result=%s", sender_id, result)
+    except Exception:
+        logger.exception("failed to send reply to %s", sender_id)
+
+
+async def _answer(client: MaxApiClient, callback_id: str, notification: str | None, text: str | None, attachments: list | None) -> None:
+    message = None
+    if text is not None:
+        message = {"text": text, "attachments": attachments or []}
+    try:
+        await client.answer_callback(callback_id, text=notification, message=message)
+    except Exception:
+        logger.exception("failed to answer callback %s", callback_id)
 
 
 async def handle_update(session: AsyncSession, update: dict[str, Any], client: MaxApiClient | None = None) -> None:
@@ -106,20 +210,35 @@ async def handle_update(session: AsyncSession, update: dict[str, Any], client: M
         first_name=sender.get("first_name"),
     )
 
-    if update_type == "bot_started":
-        reply = HELP
-    else:
-        text = _text(update)
-        if not text:
-            logger.info("update %s has no text; ignored", update_type)
-            return
-        reply = await _handle_command(session, text, user)
+    can_send = client is not None and client.token
 
-    if client is not None and client.token:
-        try:
-            result = await client.send_message(user_id=sender_id, text=reply)
-            logger.info("reply sent to %s result=%s", sender_id, result)
-        except Exception:
-            logger.exception("failed to send reply to %s", sender_id)
+    if update_type == "bot_started":
+        text, attachments = ui.main_menu()
+        if can_send:
+            await _send(client, sender_id, text, attachments)  # type: ignore[arg-type]
+        else:
+            logger.info("reply suppressed (no client token): %s", text[:80])
+        return
+
+    if update_type == "message_callback":
+        callback = update.get("callback") or {}
+        callback_id = callback.get("callback_id")
+        notification, new_text, attachments = await _callback_reply(session, callback, user)
+        if can_send and callback_id:
+            await _answer(client, callback_id, notification, new_text, attachments)  # type: ignore[arg-type]
+        else:
+            logger.info(
+                "callback reply suppressed (no token/callback_id): %r %r",
+                notification, (new_text or "")[:60],
+            )
+        return
+
+    text = _text(update)
+    if not text:
+        logger.info("update %s has no text; ignored", update_type)
+        return
+    reply, attachments = await _handle_command(session, text, user)
+    if can_send:
+        await _send(client, sender_id, reply, attachments)  # type: ignore[arg-type]
     else:
         logger.info("reply suppressed (no client token): %s", reply[:80])

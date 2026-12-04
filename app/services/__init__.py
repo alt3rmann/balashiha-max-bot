@@ -1,4 +1,4 @@
-from .events import upsert_events, list_events, get_event, get_event_by_user_ref, event_ref
+from .events import upsert_events, list_events, list_categories, get_event, get_event_by_user_ref, event_ref
 from .users import get_or_create_user
 from .favorites import add_favorite, remove_favorite, list_favorites
 from .subscriptions import add_subscription, list_subscriptions, remove_subscription
@@ -7,7 +7,7 @@ from .reports import add_error_report
 from . import inbox
 
 __all__ = [
-    "upsert_events", "list_events", "get_event", "get_event_by_user_ref", "event_ref",
+    "upsert_events", "list_events", "list_categories", "get_event", "get_event_by_user_ref", "event_ref",
     "get_or_create_user",
     "add_favorite", "remove_favorite", "list_favorites",
     "add_subscription", "list_subscriptions", "remove_subscription",

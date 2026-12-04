@@ -44,8 +44,17 @@ class MaxApiClient:
         body = {"text": text, **extra}
         return await self._request("POST", "/messages", params=params, json=body)
 
-    async def answer_callback(self, callback_id: str, text: str | None = None) -> Any:
+    async def answer_callback(
+        self,
+        callback_id: str,
+        text: str | None = None,
+        message: dict[str, Any] | None = None,
+    ) -> Any:
+        """POST /answers. `text` -> one-shot notification; `message` replaces the
+        tapped message (text/attachments), per POST /answers docs."""
         body: dict[str, Any] = {}
         if text:
             body["notification"] = text
+        if message:
+            body["message"] = message
         return await self._request("POST", "/answers", params={"callback_id": callback_id}, json=body)

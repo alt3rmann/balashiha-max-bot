@@ -48,6 +48,18 @@ async def list_events(
     return list((await session.execute(stmt)).scalars())
 
 
+async def list_categories(session: AsyncSession, limit: int = 20) -> list[str]:
+    """Distinct non-null categories of active future-ish events, stable order."""
+    stmt = (
+        select(Event.category)
+        .where(Event.is_active.is_(True), Event.category.is_not(None))
+        .distinct()
+        .order_by(Event.category)
+        .limit(limit)
+    )
+    return [c for c in (await session.execute(stmt)).scalars() if c]
+
+
 async def get_event(session: AsyncSession, event_id: uuid.UUID | str) -> Event | None:
     try:
         uid = uuid.UUID(str(event_id))
