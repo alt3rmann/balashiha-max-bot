@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import io
 import logging
 import re
@@ -53,6 +54,27 @@ CSV_FETCH_TIMEOUT = 30.0
 
 def _key(header: Any) -> str:
     return re.sub(r"\s+", " ", str(header).strip().lower())
+
+
+def _norm_part(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return re.sub(r"\s+", " ", str(value).strip().lower())
+
+
+def _generated_external_id(**fields: Any) -> str:
+    """Stable deterministic external_id for rows without an explicit ID.
+
+    Hashes normalized identity fields (title, dates/times, category, place,
+    address). Volatile fields like description/contacts/price are excluded so
+    minor edits don't create duplicate events. Re-importing an unchanged row
+    yields the same key; editing an identity field creates a new event.
+    """
+    canonical = "|".join(_norm_part(v) for v in fields.values())
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return f"generated-{digest}"
 
 
 class GoogleSheetsImporter(Importer):
@@ -160,7 +182,6 @@ class GoogleSheetsImporter(Importer):
 
         external_id = get("id")
         status = (get("status") or "").strip().lower()
-
         # Only "Опубликовано" is published. Everything else — draft, hidden,
         # cancelled, empty — is skipped, not treated as an error.
         if status != PUBLISHED_STATUS:
@@ -173,12 +194,6 @@ class GoogleSheetsImporter(Importer):
                     field="status",
                     value=status or None,
                 )
-            )
-            return None, issues
-
-        if not external_id:
-            issues.append(
-                ImportIssue(row=index, code="missing_id", message="published row has no ID", field="id")
             )
             return None, issues
 
@@ -284,6 +299,17 @@ class GoogleSheetsImporter(Importer):
                 age = f"{age_from}-{age_to}"
             else:
                 age = age_from or age_to
+
+        if not external_id:
+            external_id = _generated_external_id(
+                title=title,
+                starts_at=starts_at,
+                ends_at=ends_at,
+                time=get("time"),
+                category=category,
+                place=place,
+                address=address,
+            )
 
         payload: dict[str, Any] = {
             "external_id": external_id,

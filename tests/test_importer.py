@@ -75,11 +75,30 @@ def test_stable_external_id_from_id_column():
     ev1, _ = imp.normalize(dict(HEADERS_ROW), 0)
     ev2, _ = imp.normalize(dict(HEADERS_ROW, **{"Название": "Другое название"}), 7)
     assert ev1.external_id == ev2.external_id == "evt-42"
+
+
+def test_generated_external_id_when_id_empty():
+    imp = importer()
     row = dict(HEADERS_ROW)
     del row["ID"]
-    ev, issues = imp.normalize(row, 0)
-    assert ev is None
-    assert issues[0].code == "missing_id"
+    ev1, issues = imp.normalize(dict(row), 0)
+    assert ev1 is not None
+    assert issues == []
+    assert ev1.external_id.startswith("generated-")
+    # identical row re-imported -> same key (upsert, not duplicate)
+    ev2, _ = imp.normalize(dict(row), 5)
+    assert ev2.external_id == ev1.external_id
+    # volatile edits (description/contacts) keep the same key
+    ev3, _ = imp.normalize(
+        dict(row, **{"описание": "Новый текст", "контакт": "+7 111 111-11-11"}), 0
+    )
+    assert ev3.external_id == ev1.external_id
+    # identity edit (title) produces a different key
+    ev4, _ = imp.normalize(dict(row, **{"Название": "Другое название"}), 0)
+    assert ev4.external_id != ev1.external_id
+    # explicit ID always wins over generation
+    ev5, _ = imp.normalize(dict(HEADERS_ROW), 0)
+    assert ev5.external_id == "evt-42"
 
 
 def test_missing_title_and_date_produce_issues():
@@ -231,13 +250,13 @@ def test_csv_url_takes_priority_over_credentials(monkeypatch):
     assert imp.fetch_rows()[0]["ID"] == "evt-1"
 
 
-def test_real_row_empty_id_lowercase_status_gives_missing_id(monkeypatch):
+def test_real_row_empty_id_lowercase_status_gets_generated_id(monkeypatch):
     imp = csv_importer(monkeypatch, body=make_csv(CSV_ROW_NO_ID))
     result = imp.fetch_result()
-    assert result.events == []
-    assert len(result.issues) == 1
-    assert result.issues[0].code == "missing_id"
-    assert result.issues[0].row == 0
+    assert len(result.events) == 1
+    assert result.events[0].external_id.startswith("generated-")
+    # soft issues only (datetime in category, end date == start date < start time)
+    assert {i.code for i in result.issues} == {"category_is_datetime", "invalid_range"}
 
 
 def test_csv_full_row_imports_and_datetime_category_guarded():
