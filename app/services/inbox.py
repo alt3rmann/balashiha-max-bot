@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any
@@ -8,12 +9,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models import InboxEvent
 
 
-def extract_update_id(payload: dict[str, Any]) -> str | None:
+def extract_update_id(payload: dict[str, Any]) -> str:
     for key in ("update_id", "id", "event_id"):
         value = payload.get(key)
         if value is not None:
             return str(value)
-    return None
+    return fingerprint_update_id(payload)
+
+
+def fingerprint_update_id(payload: dict[str, Any]) -> str:
+    """Deterministic id for updates that carry no explicit id (MAX webhooks).
+
+    Hash update_type + timestamp + canonical payload so a re-delivered copy of
+    the same event dedupes, while different updates never collide.
+    """
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    material = "|".join(
+        [
+            str(payload.get("update_type") or ""),
+            str(payload.get("timestamp") or ""),
+            canonical,
+        ]
+    )
+    return "fp_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 async def already_processed(session: AsyncSession, update_id: str) -> bool:

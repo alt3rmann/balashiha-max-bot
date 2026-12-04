@@ -66,11 +66,71 @@ async def test_webhook_accepts_and_dedupes(client):
     assert dup.json()["status"] == "duplicate"
 
 
+def _update_no_id(timestamp=1733400000, text="/help"):
+    return {
+        "update_type": "message_created",
+        "timestamp": timestamp,
+        "message": {
+            "sender": {"user_id": 123, "username": "tester"},
+            "body": {"text": text},
+        },
+    }
+
+
 @pytest.mark.asyncio
-async def test_webhook_requires_update_id(client):
-    bad = {"update_type": "message_created", "message": {"sender": {"user_id": 1}}}
-    resp = await client.post("/webhook/max", json=bad, headers=SECRET_HEADERS)
-    assert resp.status_code == 400
+async def test_webhook_accepts_update_without_update_id(client):
+    """MAX Update without update_id is accepted via generated fingerprint."""
+    resp = await client.post("/webhook/max", json=_update_no_id(), headers=SECRET_HEADERS)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_webhook_no_id_duplicate_is_idempotent(client, session):
+    """Re-delivery of the same id-less update dedupes on the fingerprint."""
+    from sqlalchemy import select
+
+    from app.models import InboxEvent
+
+    resp = await client.post("/webhook/max", json=_update_no_id(), headers=SECRET_HEADERS)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+
+    dup = await client.post("/webhook/max", json=_update_no_id(), headers=SECRET_HEADERS)
+    assert dup.status_code == 200
+    assert dup.json()["status"] == "duplicate"
+
+    # Key order differences on re-delivery still produce the same fingerprint
+    reordered = _update_no_id()
+    reordered["message"] = {"body": {"text": "/help"}, "sender": {"username": "tester", "user_id": 123}}
+    dup2 = await client.post("/webhook/max", json=reordered, headers=SECRET_HEADERS)
+    assert dup2.json()["status"] == "duplicate"
+
+    rows = (
+        await session.execute(
+            select(InboxEvent).where(InboxEvent.update_id.like("fp_%"))
+        )
+    ).scalars().all()
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_webhook_no_id_distinct_updates_do_not_collide(client):
+    resp = await client.post("/webhook/max", json=_update_no_id(timestamp=1), headers=SECRET_HEADERS)
+    assert resp.status_code == 200
+    other = await client.post("/webhook/max", json=_update_no_id(timestamp=2), headers=SECRET_HEADERS)
+    assert other.status_code == 200
+    assert other.json()["status"] == "ok"
+
+
+def test_fingerprint_update_id_deterministic():
+    from app.services.inbox import fingerprint_update_id
+
+    a = fingerprint_update_id(_update_no_id())
+    b = fingerprint_update_id(_update_no_id())
+    assert a == b
+    assert a.startswith("fp_")
+    assert fingerprint_update_id(_update_no_id(text="/events")) != a
 
 
 @pytest.mark.asyncio

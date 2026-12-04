@@ -72,9 +72,8 @@ async def max_webhook(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="object payload expected")
 
+    # Falls back to a deterministic fingerprint when MAX sends no explicit id.
     update_id = inbox.extract_update_id(payload)
-    if update_id is None:
-        raise HTTPException(status_code=400, detail="update_id missing")
 
     # Store first, respond fast. Processing runs in the background and is
     # durable: the inbox row is the source of truth, worker retries failures.
