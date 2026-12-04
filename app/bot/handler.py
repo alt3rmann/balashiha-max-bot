@@ -21,7 +21,7 @@ HELP = (
     "/fav <id> — добавить в избранное\n"
     "/favorites — моё избранное\n"
     "/subscribe [категория] — подписка на новые события\n"
-    "/remind <id> — напомнить за час до начала\n"
+    "/remind <id> — напомнить за 24 часа до начала\n"
     "/report <текст> — сообщить об ошибке\n"
     "/help — справка"
 )
@@ -33,7 +33,7 @@ def _fmt_events(events) -> str:
     lines = []
     for ev in events:
         when = ev.starts_at.strftime("%d.%m.%Y %H:%M")
-        lines.append(f"{ev.id} | {ev.title} — {when}" + (f" | {ev.location}" if ev.location else ""))
+        lines.append(f"{services.event_ref(ev)} | {ev.title} — {when}" + (f" | {ev.location}" if ev.location else ""))
     return "\n".join(lines)
 
 
@@ -64,7 +64,10 @@ async def _handle_command(session: AsyncSession, text: str, user) -> str:
         events = await services.list_events(session, category=arg or None)
         return _fmt_events(events)
     if cmd == "fav" and arg:
-        ok = await services.add_favorite(session, user, arg)
+        event = await services.get_event_by_user_ref(session, arg)
+        if event is None:
+            return "Событие не найдено."
+        ok = await services.add_favorite(session, user, event.id)
         return "Добавлено в избранное." if ok else "Уже в избранном."
     if cmd == "favorites":
         return _fmt_events(await services.list_favorites(session, user))
@@ -72,7 +75,7 @@ async def _handle_command(session: AsyncSession, text: str, user) -> str:
         await services.add_subscription(session, user, arg or None)
         return f"Подписка оформлена{': ' + arg if arg else ' на все события'}."
     if cmd == "remind" and arg:
-        event = await services.get_event(session, arg)
+        event = await services.get_event_by_user_ref(session, arg)
         if event is None:
             return "Событие не найдено."
         from datetime import timedelta
