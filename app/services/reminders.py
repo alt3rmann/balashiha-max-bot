@@ -33,6 +33,16 @@ async def schedule_reminder(
     return reminder
 
 
+async def has_pending_reminder(session: AsyncSession, user: User, event_id: uuid.UUID | str) -> bool:
+    event_id = uuid.UUID(str(event_id))
+    stmt = select(Reminder).where(
+        Reminder.user_id == user.id,
+        Reminder.event_id == event_id,
+        Reminder.status == ReminderStatus.pending,
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
 async def due_reminders(session: AsyncSession, now: datetime | None = None, limit: int = 100) -> list[Reminder]:
     now = now or datetime.now(timezone.utc)
     stmt = (

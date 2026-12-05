@@ -66,6 +66,15 @@ async def _events_screen(
         limit=ui.PAGE_SIZE + 1,
         offset=state.offset,
     )
+    total = await services.count_events_filtered(
+        session,
+        category=_category_for(state, categories),
+        text=text_query,
+        start=start,
+        end=end,
+        age_min=age_min,
+        age_max=age_max,
+    )
     has_more = len(events) > ui.PAGE_SIZE
 
     title = "📅 Афиша"
@@ -77,7 +86,7 @@ async def _events_screen(
             title += f": {label}"
     return ui.events_list_view(
         events[: ui.PAGE_SIZE], state.offset, has_more,
-        title=title, filter_state=state,
+        title=title, filter_state=state, total=total,
     )
 
 
@@ -89,21 +98,56 @@ async def _category_picker(session: AsyncSession, state: ui.FilterState):
 async def _favorites_screen(session: AsyncSession, user, offset: int):
     events = await services.list_favorites(session, user)
     page = events[offset : offset + ui.FAV_PAGE_SIZE]
-    return ui.favorites_list_view(page, offset, offset + ui.FAV_PAGE_SIZE < len(events))
+    return ui.favorites_list_view(
+        page, offset, offset + ui.FAV_PAGE_SIZE < len(events), total=len(events))
 
 
-async def _do_favorite(session: AsyncSession, user, ref: str) -> str:
+def _split_ref_back(arg: str | None) -> tuple[str, str | None]:
+    """'<ref>:<back...>' -> (ref, back); back is None when absent."""
+    parts = (arg or "").split(":", 1)
+    return parts[0], (parts[1] or None) if len(parts) > 1 else None
+
+
+async def _event_card_reply(session: AsyncSession, user, arg: str | None):
+    """Render the event card for '<ref>[:<back>]'; used by view/fav/unfav."""
+    ref, back = _split_ref_back(arg)
     event = await services.get_event_by_user_ref(session, ref)
     if event is None:
-        return "Событие не найдено."
+        return "Событие не найдено.", None, None
+    is_fav = await services.is_favorite(session, user, event.id)
+    text, att = ui.event_card(event, back, is_favorite=is_fav)
+    return None, text, att
+
+
+async def _do_favorite(session: AsyncSession, user, arg: str):
+    ref, _ = _split_ref_back(arg)
+    event = await services.get_event_by_user_ref(session, ref)
+    if event is None:
+        return "Событие не найдено.", None, None
     ok = await services.add_favorite(session, user, event.id)
-    return "Добавлено в избранное ⭐" if ok else "Уже в избранном."
+    note = "Добавлено в избранное ⭐" if ok else "Уже в избранном."
+    _, text, att = await _event_card_reply(session, user, arg)
+    return note, text, att
 
 
-async def _do_remind(session: AsyncSession, user, ref: str) -> str:
+async def _do_unfavorite(session: AsyncSession, user, arg: str):
+    ref, _ = _split_ref_back(arg)
+    event = await services.get_event_by_user_ref(session, ref)
+    if event is None:
+        return "Событие не найдено.", None, None
+    ok = await services.remove_favorite(session, user, event.id)
+    note = "Убрано из избранного 💔" if ok else "Его и не было в избранном."
+    _, text, att = await _event_card_reply(session, user, arg)
+    return note, text, att
+
+
+async def _do_remind(session: AsyncSession, user, arg: str) -> str:
+    ref, _ = _split_ref_back(arg)
     event = await services.get_event_by_user_ref(session, ref)
     if event is None:
         return "Событие не найдено."
+    if await services.has_pending_reminder(session, user, event.id):
+        return "Уже напомню — напоминание стоит ⏰"
     fire_at = event.starts_at - timedelta(minutes=settings.reminder_lead_minutes)
     await services.schedule_reminder(session, user, event.id, fire_at)
     return "Напомним за день до начала ⏰"
@@ -126,7 +170,8 @@ async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, 
     if cmd == "events":
         return await _events_screen(session, text_query=arg or None)
     if cmd == "fav" and arg:
-        return await _do_favorite(session, user, arg), None
+        note, _, _ = await _do_favorite(session, user, arg)
+        return note, None
     if cmd == "favorites":
         return await _favorites_screen(session, user, 0)
     if cmd == "subscribe":
@@ -191,15 +236,15 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         text, att = await _favorites_screen(session, user, max(0, offset))
         return None, text, att
     if action == "ev:view":
-        event = await services.get_event_by_user_ref(session, arg or "")
-        if event is None:
-            return "Событие не найдено.", None, None
-        text, att = ui.event_card(event)
-        return None, text, att
+        return await _event_card_reply(session, user, arg)
     if action == "ev:fav":
-        return await _do_favorite(session, user, arg or ""), None, None
+        return await _do_favorite(session, user, arg or "")
+    if action == "ev:unfav":
+        return await _do_unfavorite(session, user, arg or "")
     if action == "ev:rem":
         return await _do_remind(session, user, arg or ""), None, None
+    if action == "noop":
+        return None, None, None
     if action == "sub:menu":
         text, att = await _subs_screen(session, user)
         return None, text, att

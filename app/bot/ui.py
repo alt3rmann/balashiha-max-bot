@@ -23,10 +23,15 @@ Callback payload grammar (all short, <= 64 chars):
                              period picker for the given filter state
     ev:fage:<cat>:<per>:<age>
                              age picker for the given filter state
-    ev:view:<ref>            event card
-    ev:fav:<ref>             add to favorites
-    ev:rem:<ref>             schedule reminder
-    fav:list:<offset>        favorites list page
+    ev:view:<ref>:<back>       event card. <back> is the list-tail to return
+                               to: '<cat>:<per>:<age>:<off>' for a filtered
+                               list, 'fav:<off>' for favorites, '<off>' for
+                               the legacy plain list. Absent <back> falls
+                               back to 'ev:list:0'.
+    ev:fav:<ref>:<back>        add to favorites, then re-show the card
+    ev:unfav:<ref>:<back>      remove from favorites, then re-show the card
+    ev:rem:<ref>:<back>        schedule reminder (notification only)
+    fav:list:<offset>          favorites list page
     sub:menu                 subscriptions menu
     sub:cat:<index>          subscribe to category by index (names may
                              contain ':', so we pass an index into the
@@ -94,6 +99,11 @@ class FilterState:
     def picker_payload(self, kind: str) -> str:
         """kind: 'fcat' | 'fper' | 'fage' — open picker keeping this state."""
         return f"ev:{kind}:{self.cat}:{self.per}:{self.age}"
+
+    def view_payload(self, ref: str, offset: int | None = None) -> str:
+        """Event-card payload that can navigate back to this filtered page."""
+        off = self.offset if offset is None else offset
+        return f"ev:view:{ref}:{self.cat}:{self.per}:{self.age}:{off}"
 
     def is_empty(self) -> bool:
         return self.cat < 0 and self.per == "a" and self.age == "x"
@@ -190,8 +200,8 @@ HELP_TEXT = (
     "Я показываю афишу мероприятий Балашихи.\n\n"
     "📅 «Афиша» — ближайшие события. Над списком есть фильтры:\n"
     "🏷 вид спорта, 📆 период (сегодня/завтра/неделя/месяц), 🎂 возраст —\n"
-    "их можно комбинировать, ❌ сбрасывает все. Под каждым событием кнопки:\n"
-    "⭐ — в избранное, ⏰ — напомнить за день до начала, ℹ️ — подробности.\n\n"
+    "их можно комбинировать, ❌ сбрасывает все. Нажми на событие в списке,\n"
+    "чтобы открыть карточку: там кнопки ⭐ «В избранное» и ⏰ «Напомнить».\n\n"
     "Команда /events <текст> ищет по виду спорта и названию.\n\n"
     "⭐ «Избранное» — всё, что ты отметил.\n"
     "🔔 «Подписки» — пришлю новые события выбранной категории.\n\n"
@@ -211,15 +221,22 @@ def help_screen() -> tuple[str, list[dict[str, Any]]]:
     return HELP_TEXT, keyboard([cb("🏠 Меню", "menu")])
 
 
-def _event_rows(events, start_index: int) -> list[list[dict[str, Any]]]:
+BUTTON_TITLE_LEN = 30
+
+
+def _event_button_title(i: int, title: str) -> str:
+    """'N. Название…' — short label so it's clear which event the button opens."""
+    title = (title or "").strip()
+    if len(title) > BUTTON_TITLE_LEN:
+        title = title[: BUTTON_TITLE_LEN - 1].rstrip() + "…"
+    return f"{i}. {title or 'Подробнее'}"
+
+
+def _event_rows(events, start_index: int, view_payload) -> list[list[dict[str, Any]]]:
+    """One row per event; view_payload(ref) -> 'ev:view:…' carrying back-state."""
     rows = []
     for i, ev in enumerate(events, start=start_index):
-        ref = services.event_ref(ev)
-        rows.append([
-            cb(f"⭐ {i}", f"ev:fav:{ref}"),
-            cb(f"⏰ {i}", f"ev:rem:{ref}"),
-            cb(f"ℹ️ {i}", f"ev:view:{ref}"),
-        ])
+        rows.append([cb(_event_button_title(i, ev.title), view_payload(services.event_ref(ev)))])
     return rows
 
 
@@ -252,11 +269,14 @@ def events_list_view(
     nav_prefix: str = "ev:list",
     page_size: int = PAGE_SIZE,
     filter_state: FilterState | None = None,
+    total: int | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Paginated list: optional filter bar + numbered lines + nav row.
+    """Paginated list: optional filter bar + numbered lines + one button per
+    event (opens the card) + nav row.
 
-    When filter_state is given, paging payloads are built from it so the
-    filter survives page flips.
+    Each event button's payload carries the "back" state so the card can
+    return to this exact page/filter. `total` (matches overall, not just this
+    page) drives the 'стр. x/y' indicator.
     """
     filter_rows = _filter_rows(filter_state) if filter_state is not None else []
 
@@ -269,11 +289,20 @@ def events_list_view(
         header = f"{title}\n{text}" if filter_state else text
         return header, keyboard(*filter_rows, [cb("🏠 Меню", "menu")])
 
+    # back-code appended to ev:view payloads → the card's "Назад" returns here
+    if filter_state is not None:
+        back_code = f"{filter_state.cat}:{filter_state.per}:{filter_state.age}:{offset}"
+    elif nav_prefix == "fav:list":
+        back_code = f"fav:{offset}"
+    else:
+        back_code = str(offset)
+
     lines = [title]
     lines += _event_lines(events, offset + 1)
-    lines.append("\n⭐ — в избранное · ⏰ — напомнить · ℹ️ — подробнее")
+    lines.append("\nНажми на событие, чтобы открыть карточку.")
 
-    rows = filter_rows + _event_rows(events, offset + 1)
+    rows = filter_rows + _event_rows(
+        events, offset + 1, lambda ref: f"ev:view:{ref}:{back_code}")
     nav = []
     if filter_state is not None:
         back_payload = filter_state.list_payload(max(0, offset - page_size))
@@ -284,6 +313,11 @@ def events_list_view(
     if offset > 0:
         nav.append(cb("◀️", back_payload))
     nav.append(cb("🏠", "menu"))
+    if total is None:
+        total = offset + len(events) + (page_size if has_more else 0)
+    pages = max(1, (total + page_size - 1) // page_size)
+    if pages > 1:
+        nav.append(cb(f"{offset // page_size + 1}/{pages}", "noop"))
     if has_more:
         nav.append(cb("▶️", fwd_payload))
     rows.append(nav)
@@ -323,19 +357,37 @@ def age_picker_view(state: FilterState) -> tuple[str, list[dict[str, Any]]]:
     return "🎂 Для какого возраста?", keyboard(*rows)
 
 
-def favorites_list_view(events, offset: int, has_more: bool) -> tuple[str, list[dict[str, Any]]]:
+def favorites_list_view(events, offset: int, has_more: bool, *, total: int | None = None) -> tuple[str, list[dict[str, Any]]]:
     if not events and offset == 0:
         return (
-            "В избранном пока пусто.\nОткрой «Афишу» и нажми ⭐ под понравившимся событием.",
+            "В избранном пока пусто.\nОткрой «Афишу», нажми на событие и добавь его в избранное ⭐.",
             keyboard([cb("📅 Афиша", "ev:list:0"), cb("🏠 Меню", "menu")]),
         )
     return events_list_view(
         events, offset, has_more,
         title="⭐ Избранное", nav_prefix="fav:list", page_size=FAV_PAGE_SIZE,
+        total=total,
     )
 
 
-def event_card(ev) -> tuple[str, list[dict[str, Any]]]:
+def _back_payload(back: str | None) -> str:
+    """Map a view/fav/rem tail to the list payload it should return to."""
+    if not back:
+        return "ev:list:0"
+    if back.startswith("fav:"):
+        off = back[4:] if back[4:].isdigit() else "0"
+        return f"fav:list:{off}"
+    if ":" in back:
+        return f"ev:fl:{back}"
+    return f"ev:list:{back if back.isdigit() else '0'}"
+
+
+def _state_payload(action: str, ref: str, back: str | None) -> str:
+    """e.g. ev:fav:<ref>:<back> — carries the card's back-state through actions."""
+    return f"{action}:{ref}:{back}" if back else f"{action}:{ref}"
+
+
+def event_card(ev, back: str | None = None, *, is_favorite: bool = False) -> tuple[str, list[dict[str, Any]]]:
     ref = services.event_ref(ev)
     lines = [f"🎫 {ev.title}", ""]
 
@@ -375,9 +427,14 @@ def event_card(ev) -> tuple[str, list[dict[str, Any]]]:
         if desc:
             lines += ["", desc]
 
+    fav_btn = (
+        cb("💔 Убрать из избранного", _state_payload("ev:unfav", ref, back))
+        if is_favorite else
+        cb("⭐ В избранное", _state_payload("ev:fav", ref, back))
+    )
     return "\n".join(lines), keyboard(
-        [cb("⭐ В избранное", f"ev:fav:{ref}"), cb("⏰ Напомнить", f"ev:rem:{ref}")],
-        [cb("◀️ К списку", "ev:list:0"), cb("🏠 Меню", "menu")],
+        [fav_btn, cb("⏰ Напомнить", _state_payload("ev:rem", ref, back))],
+        [cb("◀️ К списку", _back_payload(back)), cb("🏠 Меню", "menu")],
     )
 
 

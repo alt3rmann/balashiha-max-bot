@@ -124,6 +124,38 @@ async def list_events_filtered(
     return matched[offset : offset + limit]
 
 
+async def count_events_filtered(
+    session: AsyncSession,
+    *,
+    category: str | None = None,
+    text: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    age_min: int | None = None,
+    age_max: int | None = None,
+) -> int:
+    """Total match count for the same filter args as list_events_filtered.
+
+    Used for the "page x/y" indicator; Python-side filtering is capped at
+    FILTER_CANDIDATE_CAP so the reported total is a lower bound at worst.
+    """
+    stmt = select(Event).where(Event.is_active.is_(True))
+    if category:
+        stmt = stmt.where(Event.category == category)
+    start = start or datetime.now(timezone.utc)
+    stmt = stmt.where(func.coalesce(Event.ends_at, Event.starts_at) >= start)
+    if end is not None:
+        stmt = stmt.where(Event.starts_at <= end)
+
+    if not text and age_min is None and age_max is None:
+        cnt = select(func.count()).select_from(stmt.subquery())
+        return int((await session.execute(cnt)).scalar_one())
+
+    rows = list((await session.execute(stmt.limit(FILTER_CANDIDATE_CAP))).scalars())
+    return sum(1 for e in rows
+               if _age_matches(e.age, age_min, age_max) and _text_matches(e, text))
+
+
 async def list_events(
     session: AsyncSession,
     category: str | None = None,

@@ -24,6 +24,12 @@ async def remove_favorite(session: AsyncSession, user: User, event_id: uuid.UUID
     return result.rowcount > 0
 
 
+async def is_favorite(session: AsyncSession, user: User, event_id: uuid.UUID | str) -> bool:
+    event_id = uuid.UUID(str(event_id))
+    stmt = select(Favorite).where(Favorite.user_id == user.id, Favorite.event_id == event_id)
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
 async def list_favorites(session: AsyncSession, user: User) -> list[Event]:
     stmt = (
         select(Event)

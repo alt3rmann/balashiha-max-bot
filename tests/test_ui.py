@@ -73,12 +73,13 @@ def test_fmt_dt_msk(session):
 async def test_events_list_view_buttons(seed_event):
     events = [seed_event]
     text, att = ui.events_list_view(events, 0, has_more=False)
-    ref = events[0] and __import__("app.services", fromlist=["event_ref"]).event_ref(seed_event)
+    ref = __import__("app.services", fromlist=["event_ref"]).event_ref(seed_event)
     assert "Афиша" in text
     assert "1. " in text
     rows = att[0]["payload"]["buttons"]
-    row0 = [b["payload"] for b in rows[0]]
-    assert row0 == [f"ev:fav:{ref}", f"ev:rem:{ref}", f"ev:view:{ref}"]
+    # one button per event → the card, carrying back-state (offset 0)
+    assert [b["payload"] for b in rows[0]] == [f"ev:view:{ref}:0"]
+    assert seed_event.title in rows[0][0]["text"]
     # nav row: menu only (no paging when single page)
     assert [b["payload"] for b in rows[-1]] == ["menu"]
 
@@ -94,24 +95,41 @@ async def test_events_list_pagination(session):
     await session.commit()
     events = (await session.execute(select(Ev).order_by(Ev.starts_at))).scalars().all()
 
-    text, att = ui.events_list_view(events[:5], 0, has_more=True)
+    text, att = ui.events_list_view(events[:5], 0, has_more=True, total=7)
     nav = [b["payload"] for b in att[0]["payload"]["buttons"][-1]]
     assert "ev:list:5" in nav and "menu" in nav
+    nav_texts = [b["text"] for b in att[0]["payload"]["buttons"][-1]]
+    assert "1/2" in nav_texts
 
-    text2, att2 = ui.events_list_view(events[5:], 5, has_more=False)
+    text2, att2 = ui.events_list_view(events[5:], 5, has_more=False, total=7)
     nav2 = [b["payload"] for b in att2[0]["payload"]["buttons"][-1]]
     assert "ev:list:0" in nav2  # ◀️ back to first page
+    assert "2/2" in [b["text"] for b in att2[0]["payload"]["buttons"][-1]]
     assert "6. " in text2
 
 
 async def test_event_card(seed_event):
-    text, att = ui.event_card(seed_event)
+    text, att = ui.event_card(seed_event, "-1:a:x:0")
     assert seed_event.title in text
     assert "Бесплатно" in text
     payloads = [b["payload"] for row in att[0]["payload"]["buttons"] for b in row]
     ref = __import__("app.services", fromlist=["event_ref"]).event_ref(seed_event)
-    assert f"ev:fav:{ref}" in payloads
-    assert "ev:list:0" in payloads
+    assert f"ev:fav:{ref}:-1:a:x:0" in payloads
+    assert "ev:fl:-1:a:x:0" in payloads  # back keeps filter + offset
+
+
+async def test_event_card_favorite_toggle(seed_event):
+    _, att = ui.event_card(seed_event, "0", is_favorite=True)
+    payloads = [b["payload"] for row in att[0]["payload"]["buttons"] for b in row]
+    ref = __import__("app.services", fromlist=["event_ref"]).event_ref(seed_event)
+    assert f"ev:unfav:{ref}:0" in payloads
+    assert "ev:list:0" in payloads  # plain-offset back → legacy list
+
+
+async def test_card_payloads_fit_64(seed_event):
+    st = ui.FilterState(cat=12, per="m", age="s", offset=995)
+    ref = __import__("app.services", fromlist=["event_ref"]).event_ref(seed_event)
+    assert len(st.view_payload(ref)) <= 64
 
 
 # ---------- handler dispatch ----------
@@ -163,11 +181,28 @@ async def test_callback_fav_notifies_and_persists(session, seed_event):
     await handler.handle_update(session, _callback_update(f"ev:fav:{event_ref(seed_event)}"), client)
     ans = client.answered[0]
     assert ans["notification"] == "Добавлено в избранное ⭐"
-    assert ans["message"] is None
+    # card re-rendered: now offers 💔 remove
+    payloads = [b["payload"] for row in ans["message"]["attachments"][0]["payload"]["buttons"] for b in row]
+    assert f"ev:unfav:{event_ref(seed_event)}" in payloads
     favs = (await session.execute(select(Favorite))).scalars().all()
     assert len(favs) == 1
     # user was created from callback.user
     assert (await session.execute(select(User))).scalar_one().max_user_id == 42
+
+
+async def test_callback_unfav_removes(session, seed_event):
+    from app.models import Favorite
+    from app.services import event_ref
+    client = FakeClient()
+    ref = event_ref(seed_event)
+    await handler.handle_update(session, _callback_update(f"ev:fav:{ref}:fav:0"), client)
+    await handler.handle_update(session, _callback_update(f"ev:unfav:{ref}:fav:0"), client)
+    ans = client.answered[-1]
+    assert ans["notification"] == "Убрано из избранного 💔"
+    payloads = [b["payload"] for row in ans["message"]["attachments"][0]["payload"]["buttons"] for b in row]
+    assert f"ev:fav:{ref}:fav:0" in payloads
+    assert "fav:list:0" in payloads  # back → favorites page
+    assert (await session.execute(select(Favorite))).scalars().all() == []
 
 
 async def test_callback_rem_notifies(session, seed_event):
@@ -177,6 +212,24 @@ async def test_callback_rem_notifies(session, seed_event):
     await handler.handle_update(session, _callback_update(f"ev:rem:{event_ref(seed_event)}"), client)
     assert client.answered[0]["notification"] == "Напомним за день до начала ⏰"
     assert (await session.execute(select(Reminder))).scalar_one().status.value == "pending"
+    # second tap: idempotent — no duplicate reminder
+    await handler.handle_update(session, _callback_update(f"ev:rem:{event_ref(seed_event)}"), client)
+    assert client.answered[-1]["notification"] == "Уже напомню — напоминание стоит ⏰"
+    assert len((await session.execute(select(Reminder))).scalars().all()) == 1
+
+
+async def test_callback_view_back_keeps_filter(session, seed_event):
+    from app.services import event_ref
+    client = FakeClient()
+    ref = event_ref(seed_event)
+    await handler.handle_update(session, _callback_update(f"ev:view:{ref}:2:w:k:10"), client)
+    card = client.answered[-1]["message"]
+    payloads = [b["payload"] for row in card["attachments"][0]["payload"]["buttons"] for b in row]
+    assert "ev:fl:2:w:k:10" in payloads  # ◀️ back to filtered page
+
+    await handler.handle_update(session, _callback_update("ev:fl:2:w:k:10"), client)
+    lst = client.answered[-1]["message"]
+    assert lst["text"].startswith("📅 Афиша")
 
 
 async def test_callback_subscribe_by_category_index(session, seed_event):
