@@ -41,10 +41,49 @@ def _text(update: dict[str, Any]) -> str:
 
 # ---------- reply builders (pure logic, side effects in caller) ----------
 
-async def _events_screen(session: AsyncSession, offset: int, category: str | None = None):
-    events = await services.list_events(session, category=category, limit=ui.PAGE_SIZE + 1, offset=offset)
+def _category_for(state: ui.FilterState, categories: list[str]) -> str | None:
+    return categories[state.cat] if 0 <= state.cat < len(categories) else None
+
+
+async def _events_screen(
+    session: AsyncSession,
+    state: ui.FilterState | None = None,
+    *,
+    text_query: str | None = None,
+):
+    state = state or ui.DEFAULT_FILTER
+    categories = await services.list_categories(session, limit=ui.MAX_FILTER_CATEGORIES)
+    start, end = ui.period_bounds(state.per)
+    age_min, age_max = ui.AGE_BOUNDS[state.age]
+    events = await services.list_events_filtered(
+        session,
+        category=_category_for(state, categories),
+        text=text_query,
+        start=start,
+        end=end,
+        age_min=age_min,
+        age_max=age_max,
+        limit=ui.PAGE_SIZE + 1,
+        offset=state.offset,
+    )
     has_more = len(events) > ui.PAGE_SIZE
-    return ui.events_list_view(events[: ui.PAGE_SIZE], offset, has_more)
+
+    title = "📅 Афиша"
+    if text_query:
+        title += f": поиск «{text_query[:40]}»"
+    else:
+        label = ui.filter_label(state, categories)
+        if label:
+            title += f": {label}"
+    return ui.events_list_view(
+        events[: ui.PAGE_SIZE], state.offset, has_more,
+        title=title, filter_state=state,
+    )
+
+
+async def _category_picker(session: AsyncSession, state: ui.FilterState):
+    categories = await services.list_categories(session, limit=ui.MAX_FILTER_CATEGORIES)
+    return ui.category_picker_view(categories, state)
 
 
 async def _favorites_screen(session: AsyncSession, user, offset: int):
@@ -85,7 +124,7 @@ async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, 
     if cmd in ("start", "help"):
         return ui.main_menu()
     if cmd == "events":
-        return await _events_screen(session, 0, category=arg or None)
+        return await _events_screen(session, text_query=arg or None)
     if cmd == "fav" and arg:
         return await _do_favorite(session, user, arg), None
     if cmd == "favorites":
@@ -125,7 +164,24 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             offset = int(arg or 0)
         except ValueError:
             offset = 0
-        text, att = await _events_screen(session, max(0, offset))
+        state = ui.DEFAULT_FILTER if offset == 0 else ui.FilterState(offset=offset)
+        text, att = await _events_screen(session, state)
+        return None, text, att
+    if action == "ev:fl":
+        state = ui.parse_filter_code(arg or "")
+        text, att = await _events_screen(session, state)
+        return None, text, att
+    if action == "ev:fcat":
+        state = ui.parse_filter_code(arg or "")
+        text, att = await _category_picker(session, state)
+        return None, text, att
+    if action == "ev:fper":
+        state = ui.parse_filter_code(arg or "")
+        text, att = ui.period_picker_view(state)
+        return None, text, att
+    if action == "ev:fage":
+        state = ui.parse_filter_code(arg or "")
+        text, att = ui.age_picker_view(state)
         return None, text, att
     if action == "fav:list":
         try:

@@ -3,7 +3,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Event
@@ -33,6 +33,97 @@ async def upsert_events(session: AsyncSession, events: list[EventIn], source: st
     return created, updated
 
 
+_AGE_RANGE_RE = re.compile(r"^\s*(\d{1,3})\s*[-–—]\s*(\d{1,3})\s*$")
+# Upper bound for Python-side age post-filtering (age is a free-form 'N-M'
+# string that SQL dialects can't portably split).
+FILTER_CANDIDATE_CAP = 500
+
+
+def parse_age_range(value: str | None) -> tuple[int, int] | None:
+    """Parse an age string like '6-12' into (6, 12).
+
+    Returns None for None or anything that is not a plain 'N-M' range —
+    callers must treat None as "fits any age filter".
+    """
+    if not value:
+        return None
+    m = _AGE_RANGE_RE.match(value)
+    if not m:
+        return None
+    lo, hi = int(m.group(1)), int(m.group(2))
+    if lo > hi:
+        lo, hi = hi, lo
+    return lo, hi
+
+
+def _age_matches(value: str | None, age_min: int | None, age_max: int | None) -> bool:
+    """True when the event's age range overlaps [age_min, age_max].
+
+    Events with no age or an unparsable age match every filter (treated as
+    open-to-all rather than dropped).
+    """
+    rng = parse_age_range(value)
+    if rng is None:
+        return True
+    lo, hi = rng
+    if age_min is not None and hi < age_min:
+        return False
+    if age_max is not None and lo > age_max:
+        return False
+    return True
+
+
+def _text_matches(ev: Event, needle: str | None) -> bool:
+    """Case-insensitive substring match on category or title.
+
+    Done in Python: SQLite's LIKE/lower() are ASCII-only, so Cyrillic
+    queries would silently miss — Postgres ILIKE can't be emulated portably.
+    """
+    if not needle:
+        return True
+    hay = f"{ev.category or ''}\n{ev.title or ''}".lower()
+    return needle.lower() in hay
+
+
+async def list_events_filtered(
+    session: AsyncSession,
+    *,
+    category: str | None = None,
+    text: str | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    age_min: int | None = None,
+    age_max: int | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> list[Event]:
+    """Single filtering entry point used by the UI and /events.
+
+    An event matches the [start, end] window when it overlaps it:
+    starts_at <= end AND coalesce(ends_at, starts_at) >= start.
+    `text` is a case-insensitive substring match on category OR title.
+    """
+    stmt = select(Event).where(Event.is_active.is_(True))
+    if category:
+        stmt = stmt.where(Event.category == category)
+    start = start or datetime.now(timezone.utc)
+    stmt = stmt.where(func.coalesce(Event.ends_at, Event.starts_at) >= start)
+    if end is not None:
+        stmt = stmt.where(Event.starts_at <= end)
+    stmt = stmt.order_by(Event.starts_at)
+
+    if not text and age_min is None and age_max is None:
+        stmt = stmt.limit(limit).offset(offset)
+        return list((await session.execute(stmt)).scalars())
+
+    rows = list((await session.execute(stmt.limit(FILTER_CANDIDATE_CAP))).scalars())
+    matched = [
+        e for e in rows
+        if _age_matches(e.age, age_min, age_max) and _text_matches(e, text)
+    ]
+    return matched[offset : offset + limit]
+
+
 async def list_events(
     session: AsyncSession,
     category: str | None = None,
@@ -40,12 +131,9 @@ async def list_events(
     limit: int = 20,
     offset: int = 0,
 ) -> list[Event]:
-    stmt = select(Event).where(Event.is_active.is_(True))
-    if category:
-        stmt = stmt.where(Event.category == category)
-    stmt = stmt.where(Event.starts_at >= (after or datetime.now(timezone.utc)))
-    stmt = stmt.order_by(Event.starts_at).limit(limit).offset(offset)
-    return list((await session.execute(stmt)).scalars())
+    return await list_events_filtered(
+        session, category=category, start=after, limit=limit, offset=offset
+    )
 
 
 async def list_categories(session: AsyncSession, limit: int = 20) -> list[str]:
