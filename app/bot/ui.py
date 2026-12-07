@@ -213,7 +213,7 @@ HELP_TEXT = (
 def main_menu() -> tuple[str, list[dict[str, Any]]]:
     return MAIN_MENU_TEXT, keyboard(
         [cb("📅 Афиша", "ev:list:0"), cb("🔔 Отслеживаемое", "fav:list:0")],
-        [cb("🔔 Подписки", "sub:menu"), cb("❓ Помощь", "help")],
+        [cb("❓ Помощь", "help")],
     )
 
 
@@ -259,7 +259,11 @@ def _event_lines(events, start_index: int) -> list[str]:
     return lines
 
 
-def _filter_rows(state: FilterState, categories: list[str] | None = None) -> list[list[dict[str, Any]]]:
+def _filter_rows(
+    state: FilterState,
+    categories: list[str] | None = None,
+    subscribed_categories: set[str] | None = None,
+) -> list[list[dict[str, Any]]]:
     """Filter bar in two short rows so labels fit on mobile. Buttons carry
     the current choice; reset appears only when a filter is active."""
     cat_lbl = "🏷 Вид спорта"
@@ -272,6 +276,13 @@ def _filter_rows(state: FilterState, categories: list[str] | None = None) -> lis
         [cb(cat_lbl, state.picker_payload("fcat")), cb(per_lbl, state.picker_payload("fper"))],
         [cb(age_lbl, state.picker_payload("fage"))],
     ]
+    if categories and 0 <= state.cat < len(categories):
+        category = categories[state.cat]
+        active = category in (subscribed_categories or set())
+        rows.append([cb(
+            ("🔕 Отписаться от «" if active else "🔔 Подписаться на «") + category[:24] + "»",
+            f"ev:sub:{state.cat}:{state.cat}:{state.per}:{state.age}:{state.offset}",
+        )])
     if not state.is_empty():
         rows[1].append(cb("❌ Сбросить фильтры", DEFAULT_FILTER.list_payload(0)))
     return rows
@@ -288,6 +299,7 @@ def events_list_view(
     filter_state: FilterState | None = None,
     total: int | None = None,
     categories: list[str] | None = None,
+    subscribed_categories: set[str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Paginated list: optional filter bar + numbered lines + one button per
     event (opens the card) + nav row.
@@ -296,7 +308,7 @@ def events_list_view(
     return to this exact page/filter. `total` (matches overall, not just this
     page) drives the 'стр. x/y' indicator.
     """
-    filter_rows = _filter_rows(filter_state, categories) if filter_state is not None else []
+    filter_rows = _filter_rows(filter_state, categories, subscribed_categories) if filter_state is not None else []
 
     if not events:
         text = (

@@ -7,6 +7,8 @@ class Settings(BaseSettings):
     max_bot_token: str = ""
     max_bot_link: str = ""
     max_api_base_url: str = "https://platform-api2.max.ru"
+    max_bot_user_id: int = 599851426
+    max_bot_username: str = "my_sportbalashiha_bot"
     max_webhook_secret: str = ""
     environment: str = "development"
 

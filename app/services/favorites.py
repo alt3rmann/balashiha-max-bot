@@ -34,7 +34,7 @@ async def list_favorites(session: AsyncSession, user: User) -> list[Event]:
     stmt = (
         select(Event)
         .join(Favorite, Favorite.event_id == Event.id)
-        .where(Favorite.user_id == user.id)
+        .where(Favorite.user_id == user.id, Event.is_cancelled.is_(False))
         .order_by(Event.starts_at)
     )
     return list((await session.execute(stmt)).scalars())

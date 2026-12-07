@@ -28,4 +28,16 @@ async def remove_subscription(session: AsyncSession, user: User, subscription_id
     stmt = delete(Subscription).where(Subscription.id == subscription_id, Subscription.user_id == user.id)
     result = await session.execute(stmt)
     await session.commit()
-    return result.rowcount > 0
+    return bool(result.rowcount)
+
+
+async def remove_subscription_category(session: AsyncSession, user: User, category: str | None) -> bool:
+    """Deactivate a category/all-events subscription."""
+    stmt = delete(Subscription).where(
+        Subscription.user_id == user.id,
+        Subscription.category == category,
+    )
+    result = await session.execute(stmt)
+    await session.commit()
+    return bool(result.rowcount)
+

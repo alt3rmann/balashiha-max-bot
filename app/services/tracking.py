@@ -12,6 +12,7 @@ from ..models import Event, User
 from . import reminders as rem_svc
 from .favorites import add_favorite, is_favorite, list_favorites, remove_favorite
 from .settings import get_reminder_leads
+from ..config import settings
 
 logger = logging.getLogger(__name__)
 

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Event, Favorite, Subscription, User
+from ..config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ async def event_audience(session: AsyncSession, event: Event) -> list[User]:
     if not uid_rows:
         return []
     users = await session.execute(
-        select(User).where(User.id.in_(uid_rows), User.is_active.is_(True))
+        select(User).where(User.id.in_(uid_rows), User.is_active.is_(True), User.max_user_id != settings.max_bot_user_id)
     )
     return list(users.scalars())
 

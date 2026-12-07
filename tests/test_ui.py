@@ -50,7 +50,7 @@ def test_main_menu_buttons():
     text, att = ui.main_menu()
     assert "Привет" in text
     payloads = [b["payload"] for row in att[0]["payload"]["buttons"] for b in row]
-    assert payloads == ["ev:list:0", "fav:list:0", "sub:menu", "help"]
+    assert payloads == ["ev:list:0", "fav:list:0", "help"]
 
 
 def test_parse_payload():

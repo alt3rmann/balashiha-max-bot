@@ -590,7 +590,8 @@ async def _event_watchers(session: AsyncSession, ev: Event) -> list[dict]:
     from .models import Favorite, Reminder, ReminderStatus, User
 
     favs = (await session.execute(
-        select(Favorite, User).join(User, User.id == Favorite.user_id).where(Favorite.event_id == ev.id)
+        select(Favorite, User).join(User, User.id == Favorite.user_id)
+        .where(Favorite.event_id == ev.id, User.max_user_id != settings.max_bot_user_id)
     )).all()
     watchers = []
     for fav, user in favs:
@@ -615,9 +616,12 @@ async def users_index(request: Request, page: int = 1, session: AsyncSession = D
     from .models import Favorite, Subscription, User
 
     page = max(1, page)
-    total = int((await session.execute(select(func.count()).select_from(User))).scalar_one())
+    total = int((await session.execute(
+        select(func.count()).select_from(User).where(User.max_user_id != settings.max_bot_user_id)
+    )).scalar_one())
     rows = list((await session.execute(
-        select(User).order_by(User.created_at.desc()).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)
+        select(User).where(User.max_user_id != settings.max_bot_user_id)
+        .order_by(User.created_at.desc()).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)
     )).scalars())
     entries = []
     for user in rows:

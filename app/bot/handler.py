@@ -49,10 +49,13 @@ async def _events_screen(
     session: AsyncSession,
     state: ui.FilterState | None = None,
     *,
+    user=None,
     text_query: str | None = None,
 ):
     state = state or ui.DEFAULT_FILTER
     categories = await services.list_categories(session, limit=ui.MAX_FILTER_CATEGORIES)
+    subs = await services.list_subscriptions(session, user) if user is not None else []
+    subscribed_categories = {s.category for s in subs if s.category}
     start, end = ui.period_bounds(state.per)
     age_min, age_max = ui.AGE_BOUNDS[state.age]
     events = await services.list_events_filtered(
@@ -87,6 +90,7 @@ async def _events_screen(
     return ui.events_list_view(
         events[: ui.PAGE_SIZE], state.offset, has_more,
         title=title, filter_state=state, total=total, categories=categories,
+        subscribed_categories=subscribed_categories,
     )
 
 
@@ -157,7 +161,7 @@ async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, 
     if cmd in ("start", "help"):
         return ui.main_menu()
     if cmd == "events":
-        return await _events_screen(session, text_query=arg or None)
+        return await _events_screen(session, user=user, text_query=arg or None)
     if cmd == "fav" and arg:
         note, _, _ = await _do_favorite(session, user, arg)
         return note, None
@@ -200,11 +204,11 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         except ValueError:
             offset = 0
         state = ui.DEFAULT_FILTER if offset == 0 else ui.FilterState(offset=offset)
-        text, att = await _events_screen(session, state)
+        text, att = await _events_screen(session, state, user=user)
         return None, text, att
     if action == "ev:fl":
         state = ui.parse_filter_code(arg or "")
-        text, att = await _events_screen(session, state)
+        text, att = await _events_screen(session, state, user=user)
         return None, text, att
     if action == "ev:fcat":
         state = ui.parse_filter_code(arg or "")
@@ -233,6 +237,27 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         return await _do_unfavorite(session, user, arg or "")
     if action == "ev:rem":
         return await _do_favorite(session, user, arg or "")
+    if action == "ev:sub":
+        parts = (arg or "").split(":", 1)
+        try:
+            idx = int(parts[0])
+        except ValueError:
+            return "Вид спорта не найден.", None, None
+        categories = await services.list_categories(session, limit=ui.MAX_FILTER_CATEGORIES)
+        if not (0 <= idx < len(categories)):
+            return "Вид спорта не найден.", None, None
+        category = categories[idx]
+        existing = {s.category for s in await services.list_subscriptions(session, user)}
+        if category in existing:
+            await services.remove_subscription_category(session, user, category)
+            note = f"Отписался от «{category}»"
+        else:
+            await services.add_subscription(session, user, category)
+            note = f"Подписался на «{category}» 🔔"
+        # Return to the same filtered afisha page with the button state updated.
+        state = ui.parse_filter_code(parts[1]) if len(parts) > 1 else ui.FilterState(cat=idx)
+        text, att = await _events_screen(session, state, user=user)
+        return note, text, att
     if action == "noop":
         return None, None, None
     if action == "sub:menu":
@@ -292,6 +317,11 @@ async def handle_update(session: AsyncSession, update: dict[str, Any], client: M
 
     if sender_id is None:
         logger.info("update without sender (type=%s); ignored", update_type)
+        return
+    if sender_id == settings.max_bot_user_id:
+        # MAX may echo bot-originated messages/updates back to the webhook;
+        # never create a subscriber record for the bot itself.
+        logger.info("update from bot identity %s; ignored", sender_id)
         return
 
     user = await services.get_or_create_user(
