@@ -240,13 +240,16 @@ p { margin: 0; }
 .panel-head .ic { width: 16px; height: 16px; }
 
 /* ---------- stats ---------- */
-.stat-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+.stat-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
 .stat {
   display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 14px;
-  align-items: center;
+  align-items: center; text-decoration: none; color: inherit;
   padding: 16px 20px; background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--radius); box-shadow: var(--shadow-sm);
+  transition: border-color .15s, box-shadow .15s;
 }
+a.stat:hover { border-color: var(--green-600, #178a63); box-shadow: var(--shadow-md, var(--shadow-sm)); }
+.stat.stat-on { border-color: var(--green-600, #178a63); box-shadow: 0 0 0 3px rgba(31, 154, 114, .15); }
 .stat-ic { grid-row: span 2; width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; }
 .stat-ic .ic { width: 22px; height: 22px; }
 .stat-num { font-size: 26px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }

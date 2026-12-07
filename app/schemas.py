@@ -23,6 +23,10 @@ class EventIn(BaseModel):
     registration: str | None = None
     organizer: str | None = None
     contact: str | None = None
+    # False = imported but not for publication (draft/hidden in the sheet).
+    # Hidden rows land in the DB so the admin can review and publish them
+    # from the web UI instead of editing the spreadsheet.
+    is_active: bool = True
 
     @field_validator("title", "external_id")
     @classmethod

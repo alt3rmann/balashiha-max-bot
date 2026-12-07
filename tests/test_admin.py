@@ -249,3 +249,24 @@ async def test_contact_validation(client, admin_creds):
     r = await client.post("/admin/events/new", data={**FORM, "contact": "+7 987 928-94-25"}, follow_redirects=False)
 
     assert r.status_code == 303
+
+
+async def test_list_view_filters(client, session, admin_creds):
+    await _login(client)
+    await client.post("/admin/events/new", data={**FORM, "title": "Видимое"}, follow_redirects=False)
+    await client.post("/admin/events/new", data={**FORM, "title": "Скрытое"}, follow_redirects=False)
+    # hide the second one
+    evs = (await session.execute(select(Event))).scalars().all()
+    hidden = [e for e in evs if e.title == "Скрытое"][0]
+    hidden.is_active = False
+    await session.commit()
+
+    r = await client.get("/admin")
+    assert "Видимое" in r.text and "Скрытое" in r.text  # общий список
+    assert "всего" in r.text
+    r = await client.get("/admin?view=active")
+    assert "Видимое" in r.text and "Скрытое" not in r.text
+    r = await client.get("/admin?view=hidden")
+    assert "Скрытое" in r.text and "Видимое" not in r.text
+    r = await client.get("/admin?view=upcoming")
+    assert r.status_code == 200

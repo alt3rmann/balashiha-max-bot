@@ -182,26 +182,17 @@ class GoogleSheetsImporter(Importer):
 
         external_id = get("id")
         status = (get("status") or "").strip().lower()
-        # Only "Опубликовано" is published. Everything else — draft, hidden,
-        # cancelled, empty — is skipped, not treated as an error.
-        if status != PUBLISHED_STATUS:
-            issues.append(
-                ImportIssue(
-                    row=index,
-                    code="skipped_status",
-                    message=f"row skipped: status {status or '(empty)'!r} != {PUBLISHED_STATUS!r}",
-                    external_id=external_id,
-                    field="status",
-                    value=status or None,
-                )
-            )
-            return None, issues
+        # Rows are imported regardless of status: only "Опубликовано" becomes
+        # visible in the bot, everything else (draft, hidden, empty) is stored
+        # as inactive so the admin can review/publish it from the web UI
+        # instead of editing the spreadsheet.
+        publish = status == PUBLISHED_STATUS
 
         title = get("title")
         if not title:
             issues.append(
                 ImportIssue(
-                    row=index, code="missing_field", message="published row has no title",
+                    row=index, code="missing_field", message="row has no title",
                     external_id=external_id, field="title",
                 )
             )
@@ -211,7 +202,7 @@ class GoogleSheetsImporter(Importer):
         if not date_start:
             issues.append(
                 ImportIssue(
-                    row=index, code="missing_field", message="published row has no start date",
+                    row=index, code="missing_field", message="row has no start date",
                     external_id=external_id, field="date_start",
                 )
             )
@@ -334,6 +325,7 @@ class GoogleSheetsImporter(Importer):
             "registration": get("registration"),
             "organizer": get("organizer"),
             "contact": get("contact"),
+            "is_active": publish,
         }
         try:
             ev = EventIn(**payload)

@@ -63,11 +63,9 @@ def test_status_gate_only_published():
     for status in ("Черновик", "Скрыто", "Отменено", "", "  ", "Published", "опубликовано "):
         row = dict(HEADERS_ROW, **{"Статус": status})
         ev, issues = imp.normalize(row, 0)
-        if status.strip().lower() == "опубликовано":
-            assert ev is not None
-        else:
-            assert ev is None
-            assert issues and issues[0].code == "skipped_status"
+        # every well-formed row is imported; only "опубликовано" is visible in the bot
+        assert ev is not None
+        assert ev.is_active is (status.strip().lower() == "опубликовано")
 
 
 def test_stable_external_id_from_id_column():
@@ -149,12 +147,13 @@ def test_fetch_result_collects_events_and_issues():
     ]
     imp.fetch_rows = lambda: rows
     result: ImportResult = imp.fetch_result()
-    assert len(result.events) == 1
-    assert result.events[0].external_id == "evt-42"
+    # draft rows are imported too (hidden), only the broken-date row is dropped
+    assert len(result.events) == 2
+    assert {e.external_id for e in result.events} == {"evt-42", "evt-43"}
+    draft = [e for e in result.events if e.external_id == "evt-43"][0]
+    assert draft.is_active is False
     codes = {i.code for i in result.issues}
-    assert codes == {"skipped_status", "invalid_date"}
-    skipped = [i for i in result.issues if i.code == "skipped_status"][0]
-    assert skipped.row == 1 and skipped.external_id == "evt-43"
+    assert codes == {"invalid_date"}
 
 
 import csv as _csv

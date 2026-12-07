@@ -340,6 +340,7 @@ async def events_index(
     request: Request,
     q: str = "",
     category: str = "",
+    view: str = "",
     page: int = 1,
     session: AsyncSession = Depends(get_session),
 ):
@@ -349,25 +350,39 @@ async def events_index(
     if category:
         stmt = stmt.where(Event.category == category)
     rows = list((await session.execute(stmt)).scalars())
+    now = datetime.now(timezone.utc)
+
+    def _is_upcoming(e: Event) -> bool:
+        if not e.starts_at:
+            return False
+        dt = e.starts_at if e.starts_at.tzinfo else e.starts_at.replace(tzinfo=timezone.utc)
+        return dt >= now
+
+    stats = {
+        "all": len(rows),
+        "active": sum(1 for e in rows if e.is_active),
+        "hidden": sum(1 for e in rows if not e.is_active),
+        "upcoming": sum(1 for e in rows if _is_upcoming(e)),
+        "past": sum(1 for e in rows if e.starts_at and not _is_upcoming(e)),
+    }
+    if view == "active":
+        rows = [e for e in rows if e.is_active]
+    elif view == "hidden":
+        rows = [e for e in rows if not e.is_active]
+    elif view == "upcoming":
+        rows = [e for e in rows if _is_upcoming(e)]
+    elif view == "past":
+        rows = [e for e in rows if e.starts_at and not _is_upcoming(e)]
     if q:
         needle = q.strip().lower()
         rows = [e for e in rows if needle in (e.title or "").lower()]
     total = len(rows)
-    now = datetime.now(timezone.utc)
-    stats = {
-        "active": sum(1 for e in rows if e.is_active),
-        "hidden": sum(1 for e in rows if not e.is_active),
-        "upcoming": sum(
-            1 for e in rows
-            if e.starts_at and (e.starts_at if e.starts_at.tzinfo else e.starts_at.replace(tzinfo=timezone.utc)) >= now
-        ),
-    }
     events = rows[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     categories = await _list_categories_all(session)
     return templates.TemplateResponse(request, "events_list.html", _ctx(
         request, events=events, q=q, category=category, categories=categories,
-        page=page, pages=pages, total=total, fmt_msk=fmt_msk, stats=stats,
+        view=view, page=page, pages=pages, total=total, fmt_msk=fmt_msk, stats=stats,
     ))
 
 

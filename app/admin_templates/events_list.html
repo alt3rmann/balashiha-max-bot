@@ -10,18 +10,26 @@
 </header>
 
 <section class="stat-row" aria-label="Сводка">
-  <div class="stat">
+  <a class="stat {{ 'stat-on' if not view }}" href="/admin{% if category %}?category={{ category | urlencode }}{% endif %}">
+    <span class="stat-ic tone-slate"><svg class="ic"><use href="#i-calendar"/></svg></span>
+    <span class="stat-num">{{ stats.all }}</span><span class="stat-label">всего</span>
+  </a>
+  <a class="stat {{ 'stat-on' if view == 'active' }}" href="/admin?view=active{% if category %}&category={{ category | urlencode }}{% endif %}">
     <span class="stat-ic tone-green"><svg class="ic"><use href="#i-eye"/></svg></span>
     <span class="stat-num">{{ stats.active }}</span><span class="stat-label">в боте</span>
-  </div>
-  <div class="stat">
+  </a>
+  <a class="stat {{ 'stat-on' if view == 'hidden' }}" href="/admin?view=hidden{% if category %}&category={{ category | urlencode }}{% endif %}">
     <span class="stat-ic tone-slate"><svg class="ic"><use href="#i-eye-off"/></svg></span>
     <span class="stat-num">{{ stats.hidden }}</span><span class="stat-label">скрыто</span>
-  </div>
-  <div class="stat">
+  </a>
+  <a class="stat {{ 'stat-on' if view == 'upcoming' }}" href="/admin?view=upcoming{% if category %}&category={{ category | urlencode }}{% endif %}">
     <span class="stat-ic tone-orange"><svg class="ic"><use href="#i-calendar"/></svg></span>
     <span class="stat-num">{{ stats.upcoming }}</span><span class="stat-label">ещё впереди</span>
-  </div>
+  </a>
+  <a class="stat {{ 'stat-on' if view == 'past' }}" href="/admin?view=past{% if category %}&category={{ category | urlencode }}{% endif %}">
+    <span class="stat-ic tone-slate"><svg class="ic"><use href="#i-calendar"/></svg></span>
+    <span class="stat-num">{{ stats.past }}</span><span class="stat-label">прошедшие</span>
+  </a>
 </section>
 
 <section class="panel">
@@ -38,6 +46,7 @@
         {% endfor %}
       </select>
     </label>
+    {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
     <button class="btn" type="submit">Найти</button>
     {% if q or category %}<a class="btn ghost" href="/admin"><svg class="ic"><use href="#i-x"/></svg>Сбросить</a>{% endif %}
   </form>
@@ -122,7 +131,7 @@
   </div>
 
   {% if pages > 1 %}
-  {% set qs = '&q=' ~ (q|urlencode) ~ '&category=' ~ (category|urlencode) %}
+  {% set qs = '&q=' ~ (q|urlencode) ~ '&category=' ~ (category|urlencode) ~ '&view=' ~ (view|urlencode) %}
   <nav class="pagination" aria-label="Страницы">
     {% if page > 1 %}<a class="pg" href="/admin?page={{ page-1 }}{{ qs }}" aria-label="Назад"><svg class="ic"><use href="#i-chevron-left"/></svg></a>
     {% else %}<span class="pg disabled"><svg class="ic"><use href="#i-chevron-left"/></svg></span>{% endif %}
