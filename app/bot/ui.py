@@ -387,7 +387,7 @@ def _state_payload(action: str, ref: str, back: str | None) -> str:
     return f"{action}:{ref}:{back}" if back else f"{action}:{ref}"
 
 
-def event_card(ev, back: str | None = None, *, is_favorite: bool = False) -> tuple[str, list[dict[str, Any]]]:
+def event_card(ev, back: str | None = None, *, is_favorite: bool = False, is_reminding: bool = False) -> tuple[str, list[dict[str, Any]]]:
     ref = services.event_ref(ev)
     lines = [f"🎫 {ev.title}", ""]
 
@@ -432,8 +432,13 @@ def event_card(ev, back: str | None = None, *, is_favorite: bool = False) -> tup
         if is_favorite else
         cb("⭐ В избранное", _state_payload("ev:fav", ref, back))
     )
+    rem_btn = (
+        cb("⏰ Напомню ✓", "noop")
+        if is_reminding else
+        cb("⏰ Напомнить", _state_payload("ev:rem", ref, back))
+    )
     return "\n".join(lines), keyboard(
-        [fav_btn, cb("⏰ Напомнить", _state_payload("ev:rem", ref, back))],
+        [fav_btn, rem_btn],
         [cb("◀️ К списку", _back_payload(back)), cb("🏠 Меню", "menu")],
     )
 

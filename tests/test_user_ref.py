@@ -103,7 +103,7 @@ async def test_remind_by_ref(session, seed_event):
     user = await _user(session)
     ref = services.event_ref(seed_event)
     reply, _ = await _handle_command(session, f"/remind {ref}", user)
-    assert reply.startswith("Напомним")
+    assert seed_event.title in reply or "Напомню" in reply
     from app.models import Reminder
     rows = (await session.execute(select(Reminder))).scalars().all()
     assert len(rows) == 1 and rows[0].event_id == seed_event.id

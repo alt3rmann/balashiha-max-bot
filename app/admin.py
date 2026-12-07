@@ -481,7 +481,11 @@ async def event_toggle(request: Request, event_id: str, session: AsyncSession = 
     ev.updated_at = datetime.now(timezone.utc)
     await session.commit()
     _flash(request, "Событие опубликовано" if ev.is_active else "Событие скрыто из бота")
-    return RedirectResponse(request.headers.get("referer") or "/admin", status_code=303)
+    # Redirect back to the same row anchor so the browser restores scroll
+    # position instead of jumping to the top of the list.
+    referer = request.headers.get("referer") or "/admin"
+    base = referer.split("#", 1)[0]
+    return RedirectResponse(f"{base}#ev-{ev.id}", status_code=303)
 
 
 @router.post("/events/{event_id}/delete")

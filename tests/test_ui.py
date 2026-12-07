@@ -210,11 +210,15 @@ async def test_callback_rem_notifies(session, seed_event):
     from app.services import event_ref
     client = FakeClient()
     await handler.handle_update(session, _callback_update(f"ev:rem:{event_ref(seed_event)}"), client)
-    assert client.answered[0]["notification"] == "Напомним за день до начала ⏰"
+    assert client.answered[0]["notification"] == "Напомню за сутки до начала ⏰"
+    # card is re-rendered with the reminder button flipped to a no-op
+    card = client.answered[0]["message"]
+    payloads = [b["payload"] for row in card["attachments"][0]["payload"]["buttons"] for b in row]
+    assert "noop" in payloads
     assert (await session.execute(select(Reminder))).scalar_one().status.value == "pending"
     # second tap: idempotent — no duplicate reminder
     await handler.handle_update(session, _callback_update(f"ev:rem:{event_ref(seed_event)}"), client)
-    assert client.answered[-1]["notification"] == "Уже напомню — напоминание стоит ⏰"
+    assert client.answered[-1]["notification"] == "Напоминание уже стоит ⏰"
     assert len((await session.execute(select(Reminder))).scalars().all()) == 1
 
 

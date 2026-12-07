@@ -115,7 +115,8 @@ async def _event_card_reply(session: AsyncSession, user, arg: str | None):
     if event is None:
         return "Событие не найдено.", None, None
     is_fav = await services.is_favorite(session, user, event.id)
-    text, att = ui.event_card(event, back, is_favorite=is_fav)
+    is_reminding = await services.has_pending_reminder(session, user, event.id)
+    text, att = ui.event_card(event, back, is_favorite=is_fav, is_reminding=is_reminding)
     return None, text, att
 
 
@@ -141,16 +142,21 @@ async def _do_unfavorite(session: AsyncSession, user, arg: str):
     return note, text, att
 
 
-async def _do_remind(session: AsyncSession, user, arg: str) -> str:
+async def _do_remind(session: AsyncSession, user, arg: str):
     ref, _ = _split_ref_back(arg)
     event = await services.get_event_by_user_ref(session, ref)
     if event is None:
-        return "Событие не найдено."
+        return "Событие не найдено.", None, None
     if await services.has_pending_reminder(session, user, event.id):
-        return "Уже напомню — напоминание стоит ⏰"
-    fire_at = event.starts_at - timedelta(minutes=settings.reminder_lead_minutes)
-    await services.schedule_reminder(session, user, event.id, fire_at)
-    return "Напомним за день до начала ⏰"
+        note = "Напоминание уже стоит ⏰"
+    else:
+        fire_at = event.starts_at - timedelta(minutes=settings.reminder_lead_minutes)
+        await services.schedule_reminder(session, user, event.id, fire_at)
+        note = "Напомню за сутки до начала ⏰"
+    # Re-render the card so the user sees the button flipped to
+    # «⏰ Напомню ✓» — a bare notification toast is easy to miss in MAX.
+    _, text, att = await _event_card_reply(session, user, arg)
+    return note, text, att
 
 
 async def _subs_screen(session: AsyncSession, user):
@@ -180,7 +186,8 @@ async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, 
     if cmd == "subscriptions":
         return await _subs_screen(session, user)
     if cmd == "remind" and arg:
-        return await _do_remind(session, user, arg), None
+        note, text, att = await _do_remind(session, user, arg)
+        return (text or note or "Готово"), att
     if cmd == "report":
         if arg:
             await services.add_error_report(session, user, arg)
@@ -242,7 +249,7 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
     if action == "ev:unfav":
         return await _do_unfavorite(session, user, arg or "")
     if action == "ev:rem":
-        return await _do_remind(session, user, arg or ""), None, None
+        return await _do_remind(session, user, arg or "")
     if action == "noop":
         return None, None, None
     if action == "sub:menu":

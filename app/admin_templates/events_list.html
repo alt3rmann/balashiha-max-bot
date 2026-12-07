@@ -85,7 +85,7 @@
     <tbody>
       {% for e in events %}
       {% set d = date_parts(e.starts_at) %}
-      <tr class="{{ '' if e.is_active else 'row-hidden' }} {{ 'row-past' if d and d.past else '' }}">
+      <tr id="ev-{{ e.id }}" class="{{ '' if e.is_active else 'row-hidden' }} {{ 'row-past' if d and d.past else '' }}">
         <td class="col-date">
           {% if d %}
           <div class="date-tile" title="{{ fmt_msk(e.starts_at) }}">
