@@ -443,10 +443,12 @@ async def event_edit(request: Request, event_id: str, session: AsyncSession = De
     _require_admin(request)
     ev = await _get_event_or_404(session, event_id)
     preview = event_card(ev)[0]
+    watchers = await _event_watchers(session, ev)
     return templates.TemplateResponse(request, "event_form.html", _ctx(
         request, event=ev, data=_event_form_data(ev), errors=[], preview=preview,
         preview_buttons=_preview_buttons(ev),
         sports=await _sport_suggestions(session),
+        watchers=watchers, watcher_label=_user_label,
     ))
 
 
@@ -518,6 +520,186 @@ async def import_toggle(request: Request, session: AsyncSession = Depends(get_se
     await set_setting(session, IMPORT_ENABLED_KEY, "0" if enabled else "1")
     _flash(request, "Автоимпорт выключен" if enabled else "Автоимпорт включён")
     return RedirectResponse("/admin/import", status_code=303)
+
+
+
+
+# ---------------- cancel / change broadcast ----------------
+
+def _when_msk(ev: Event) -> str:
+    dt = ev.starts_at
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(MSK).strftime("%d.%m.%Y в %H:%M")
+
+
+@router.post("/events/{event_id}/cancel")
+async def event_cancel(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    """Cancel the event and broadcast the cancellation to watchers/subscribers."""
+    _require_admin(request)
+    from .services.broadcast import broadcast, cancellation_text, event_audience
+    from .services.reminders import cancel_event_reminders
+
+    ev = await _get_event_or_404(session, event_id)
+    if ev.is_cancelled:
+        _flash(request, "Событие уже отменено", "warn")
+        return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+    ev.is_cancelled = True
+    ev.is_active = False
+    ev.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await cancel_event_reminders(session, ev.id)
+    users = await event_audience(session, ev)
+    sent, failed = await broadcast(session, users, cancellation_text(ev, _when_msk(ev)))
+    _flash(request, f"Событие отменено. Рассылка: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
+    return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+
+
+@router.post("/events/{event_id}/restore")
+async def event_restore(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    """Undo cancellation (no broadcast — admin decides what to say)."""
+    _require_admin(request)
+    ev = await _get_event_or_404(session, event_id)
+    ev.is_cancelled = False
+    ev.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    _flash(request, "Отмена снята. Событие пока скрыто — опубликуй кнопкой выше, если нужно")
+    return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+
+
+@router.post("/events/{event_id}/notify-change")
+async def event_notify_change(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    """Broadcast 'event changed' to watchers/subscribers."""
+    _require_admin(request)
+    from .services.broadcast import broadcast, change_text, event_audience
+
+    ev = await _get_event_or_404(session, event_id)
+    users = await event_audience(session, ev)
+    if not users:
+        _flash(request, "Некому слать: на событие никто не подписан", "warn")
+        return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+    sent, failed = await broadcast(session, users, change_text(ev, _when_msk(ev)))
+    _flash(request, f"Рассылка об изменении: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
+    return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+
+
+# ---------------- watchers / users ----------------
+
+async def _event_watchers(session: AsyncSession, ev: Event) -> list[dict]:
+    """Users tracking this event (favorite rows) with pending reminder count."""
+    from .models import Favorite, Reminder, ReminderStatus, User
+
+    favs = (await session.execute(
+        select(Favorite, User).join(User, User.id == Favorite.user_id).where(Favorite.event_id == ev.id)
+    )).all()
+    watchers = []
+    for fav, user in favs:
+        pending = int((await session.execute(
+            select(func.count()).select_from(Reminder).where(
+                Reminder.user_id == user.id, Reminder.event_id == ev.id,
+                Reminder.status == ReminderStatus.pending,
+            )
+        )).scalar_one())
+        watchers.append({"user": user, "pending": pending})
+    return watchers
+
+
+def _user_label(user) -> str:
+    name = " ".join(x for x in [user.first_name, user.username] if x)
+    return name or f"id {user.max_user_id}"
+
+
+@router.get("/users", response_class=HTMLResponse)
+async def users_index(request: Request, page: int = 1, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .models import Favorite, Subscription, User
+
+    page = max(1, page)
+    total = int((await session.execute(select(func.count()).select_from(User))).scalar_one())
+    rows = list((await session.execute(
+        select(User).order_by(User.created_at.desc()).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)
+    )).scalars())
+    entries = []
+    for user in rows:
+        subs = list((await session.execute(
+            select(Subscription.category).where(Subscription.user_id == user.id, Subscription.is_active.is_(True))
+        )).scalars())
+        fav_count = int((await session.execute(
+            select(func.count()).select_from(Favorite).where(Favorite.user_id == user.id)
+        )).scalar_one())
+        entries.append({"user": user, "label": _user_label(user), "subs": subs, "fav_count": fav_count})
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    return templates.TemplateResponse(request, "users_list.html", _ctx(
+        request, entries=entries, page=page, pages=pages, total=total,
+    ))
+
+
+@router.get("/users/{user_id}", response_class=HTMLResponse)
+async def user_detail(request: Request, user_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .models import Favorite, Subscription, User
+
+    try:
+        uid = uuid.UUID(str(user_id))
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=404, detail="user not found")
+    user = (await session.execute(select(User).where(User.id == uid))).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    subs = list((await session.execute(
+        select(Subscription).where(Subscription.user_id == user.id, Subscription.is_active.is_(True))
+    )).scalars())
+    favs = (await session.execute(
+        select(Event, Favorite).join(Favorite, Favorite.event_id == Event.id)
+        .where(Favorite.user_id == user.id).order_by(Event.starts_at)
+    )).all()
+    return templates.TemplateResponse(request, "user_detail.html", _ctx(
+        request, user=user, label=_user_label(user), subs=subs, tracked=[e for e, _ in favs],
+        fmt_msk=fmt_msk,
+    ))
+
+
+# ---------------- settings ----------------
+
+@router.get("/settings", response_class=HTMLResponse)
+async def settings_page(request: Request, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .services.settings import get_reminder_leads
+    leads = await get_reminder_leads(session)
+    return templates.TemplateResponse(request, "settings.html", _ctx(
+        request, reminder_leads=",".join(str(h) for h in leads), leads_error=None,
+    ))
+
+
+@router.post("/settings")
+async def settings_save(request: Request, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .services.settings import set_reminder_leads
+
+    form = dict(await request.form())
+    raw = (form.get("reminder_leads") or "").strip()
+    leads, bad = [], []
+    for part in raw.replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            h = int(part)
+        except ValueError:
+            bad.append(part)
+            continue
+        if not 0 < h <= 24 * 30:
+            bad.append(part)
+            continue
+        leads.append(h)
+    if bad or not leads:
+        err = "Интервалы — целые часы через запятую, например 24,12" + (f". Не понял: {', '.join(bad)}" if bad else "")
+        return templates.TemplateResponse(request, "settings.html", _ctx(
+            request, reminder_leads=raw, leads_error=err,
+        ), status_code=422)
+    await set_reminder_leads(session, leads)
+    _flash(request, "Интервалы напоминаний сохранены. Применяются к новым подпискам.")
+    return RedirectResponse("/admin/settings", status_code=303)
 
 
 __all__ = ["router", "admin_configured", "IMPORT_ENABLED_KEY", "IMPORT_LAST_KEY"]

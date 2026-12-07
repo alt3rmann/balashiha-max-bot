@@ -180,7 +180,7 @@ async def test_callback_fav_notifies_and_persists(session, seed_event):
     client = FakeClient()
     await handler.handle_update(session, _callback_update(f"ev:fav:{event_ref(seed_event)}"), client)
     ans = client.answered[0]
-    assert ans["notification"] == "Добавлено в избранное ⭐"
+    assert ans["notification"] == "Отслеживаю — напомню перед началом 🔔"
     # card re-rendered: now offers 💔 remove
     payloads = [b["payload"] for row in ans["message"]["attachments"][0]["payload"]["buttons"] for b in row]
     assert f"ev:unfav:{event_ref(seed_event)}" in payloads
@@ -198,7 +198,7 @@ async def test_callback_unfav_removes(session, seed_event):
     await handler.handle_update(session, _callback_update(f"ev:fav:{ref}:fav:0"), client)
     await handler.handle_update(session, _callback_update(f"ev:unfav:{ref}:fav:0"), client)
     ans = client.answered[-1]
-    assert ans["notification"] == "Убрано из избранного 💔"
+    assert ans["notification"] == "Больше не отслеживается 🔕"
     payloads = [b["payload"] for row in ans["message"]["attachments"][0]["payload"]["buttons"] for b in row]
     assert f"ev:fav:{ref}:fav:0" in payloads
     assert "fav:list:0" in payloads  # back → favorites page
@@ -210,16 +210,16 @@ async def test_callback_rem_notifies(session, seed_event):
     from app.services import event_ref
     client = FakeClient()
     await handler.handle_update(session, _callback_update(f"ev:rem:{event_ref(seed_event)}"), client)
-    assert client.answered[0]["notification"] == "Напомню за сутки до начала ⏰"
-    # card is re-rendered with the reminder button flipped to a no-op
+    assert client.answered[0]["notification"] == "Отслеживаю — напомню перед началом 🔔"
     card = client.answered[0]["message"]
     payloads = [b["payload"] for row in card["attachments"][0]["payload"]["buttons"] for b in row]
-    assert "noop" in payloads
-    assert (await session.execute(select(Reminder))).scalar_one().status.value == "pending"
-    # second tap: idempotent — no duplicate reminder
+    assert any(p.startswith("ev:unfav:") for p in payloads)
+    rows = (await session.execute(select(Reminder))).scalars().all()
+    assert len(rows) >= 1 and all(r.status.value == "pending" for r in rows)
+    # second tap: idempotent — no new reminders
     await handler.handle_update(session, _callback_update(f"ev:rem:{event_ref(seed_event)}"), client)
-    assert client.answered[-1]["notification"] == "Напоминание уже стоит ⏰"
-    assert len((await session.execute(select(Reminder))).scalars().all()) == 1
+    assert client.answered[-1]["notification"] == "Уже отслеживается 🔔"
+    assert len((await session.execute(select(Reminder))).scalars().all()) == len(rows)
 
 
 async def test_callback_view_back_keeps_filter(session, seed_event):

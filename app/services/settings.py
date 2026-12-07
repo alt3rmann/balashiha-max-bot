@@ -8,6 +8,45 @@ from ..models import Setting
 
 IMPORT_ENABLED_KEY = "import_enabled"
 IMPORT_LAST_KEY = "import_last"
+# Comma-separated hours before event start when reminders fire, e.g. "24,12".
+REMINDER_LEADS_KEY = "reminder_leads"
+DEFAULT_REMINDER_LEADS = [24, 12]  # hours
+
+
+async def get_reminder_leads(session: AsyncSession) -> list[int]:
+    """Reminder lead times in hours, admin-configurable. Falls back to 24,12."""
+    raw = await get_setting(session, REMINDER_LEADS_KEY)
+    if not raw:
+        return list(DEFAULT_REMINDER_LEADS)
+    leads: list[int] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            h = int(part)
+        except ValueError:
+            continue
+        if 0 < h <= 24 * 30:
+            leads.append(h)
+    return sorted(set(leads), reverse=True) or list(DEFAULT_REMINDER_LEADS)
+
+
+async def set_reminder_leads(session: AsyncSession, leads: list[int]) -> None:
+    await set_setting(session, REMINDER_LEADS_KEY, ",".join(str(h) for h in sorted(set(leads), reverse=True)))
+
+
+def lead_label(minutes: int) -> str:
+    """'за сутки' / 'за 12 часов' for reminder texts."""
+    if minutes % 1440 == 0:
+        days = minutes // 1440
+        if days == 1:
+            return "за сутки"
+        return f"за {days} дн."
+    hours = minutes // 60
+    if hours and minutes % 60 == 0:
+        return f"за {hours} ч."
+    return f"за {minutes} мин"
 
 
 async def get_setting(session: AsyncSession, key: str, default: str | None = None) -> str | None:

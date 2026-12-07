@@ -16,6 +16,7 @@ from app.db import SessionLocal, init_db
 from app.importer import GoogleSheetsImporter
 from app.models import Event
 from app.services import due_reminders, inbox, mark_sent, upsert_events
+from app.services.settings import lead_label
 from sqlalchemy import select
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -66,10 +67,22 @@ async def deliver_due_reminders(client: MaxApiClient) -> None:
             event = (
                 await session.execute(select(Event).where(Event.id == reminder.event_id))
             ).scalar_one_or_none()
-            if event is None:
+            if event is None or event.is_cancelled:
                 await mark_sent(session, reminder)
                 continue
-            text = f"Напоминание: {event.title} — {event.starts_at.strftime('%d.%m.%Y %H:%M')}"
+            starts = event.starts_at
+            if starts.tzinfo is None:
+                starts = starts.replace(tzinfo=timezone.utc)
+            msk = starts.astimezone(ZoneInfo("Europe/Moscow"))
+            lines = [f"⏰ Напоминание ({lead_label(reminder.lead_minutes)} до начала):",
+                     f"🎫 {event.title}",
+                     f"🕐 {msk.strftime('%d.%m.%Y в %H:%M')} мск"]
+            if event.location:
+                lines.append(f"📍 {event.location}")
+            link = event.registration or event.url
+            if link:
+                lines.append(f"🔗 {link}")
+            text = "\n".join(lines)
             if client.token:
                 from app.models import User
                 user = (

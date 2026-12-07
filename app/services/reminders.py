@@ -12,8 +12,9 @@ async def schedule_reminder(
     user: User,
     event_id: uuid.UUID | str,
     fire_at: datetime,
+    lead_minutes: int = 1440,
 ) -> Reminder | None:
-    """Create a pending reminder for an event; returns existing one if already scheduled."""
+    """Create a pending reminder for one lead interval; returns existing one if already scheduled."""
     event_id = uuid.UUID(str(event_id))
     event = (await session.execute(select(Event).where(Event.id == event_id))).scalar_one_or_none()
     if event is None:
@@ -21,16 +22,49 @@ async def schedule_reminder(
     stmt = select(Reminder).where(
         Reminder.user_id == user.id,
         Reminder.event_id == event_id,
+        Reminder.lead_minutes == lead_minutes,
         Reminder.status == ReminderStatus.pending,
     )
     existing = (await session.execute(stmt)).scalar_one_or_none()
     if existing is not None:
         return existing
-    reminder = Reminder(user_id=user.id, event_id=event_id, fire_at=fire_at)
+    reminder = Reminder(user_id=user.id, event_id=event_id, fire_at=fire_at, lead_minutes=lead_minutes)
     session.add(reminder)
     await session.commit()
     await session.refresh(reminder)
     return reminder
+
+
+async def cancel_pending_reminders(session: AsyncSession, user: User, event_id: uuid.UUID | str) -> int:
+    """Cancel all pending reminders for user+event (untrack). Returns count."""
+    from sqlalchemy import update
+    event_id = uuid.UUID(str(event_id))
+    stmt = (
+        update(Reminder)
+        .where(
+            Reminder.user_id == user.id,
+            Reminder.event_id == event_id,
+            Reminder.status == ReminderStatus.pending,
+        )
+        .values(status=ReminderStatus.cancelled)
+    )
+    result = await session.execute(stmt)
+    await session.commit()
+    return result.rowcount or 0
+
+
+async def cancel_event_reminders(session: AsyncSession, event_id: uuid.UUID | str) -> int:
+    """Cancel ALL pending reminders of an event (event cancelled in admin)."""
+    from sqlalchemy import update
+    event_id = uuid.UUID(str(event_id))
+    stmt = (
+        update(Reminder)
+        .where(Reminder.event_id == event_id, Reminder.status == ReminderStatus.pending)
+        .values(status=ReminderStatus.cancelled)
+    )
+    result = await session.execute(stmt)
+    await session.commit()
+    return result.rowcount or 0
 
 
 async def has_pending_reminder(session: AsyncSession, user: User, event_id: uuid.UUID | str) -> bool:

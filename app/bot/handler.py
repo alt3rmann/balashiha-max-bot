@@ -114,19 +114,19 @@ async def _event_card_reply(session: AsyncSession, user, arg: str | None):
     event = await services.get_event_by_user_ref(session, ref)
     if event is None:
         return "Событие не найдено.", None, None
-    is_fav = await services.is_favorite(session, user, event.id)
-    is_reminding = await services.has_pending_reminder(session, user, event.id)
-    text, att = ui.event_card(event, back, is_favorite=is_fav, is_reminding=is_reminding)
+    is_fav = await services.is_tracked(session, user, event.id)
+    text, att = ui.event_card(event, back, is_favorite=is_fav)
     return None, text, att
 
 
 async def _do_favorite(session: AsyncSession, user, arg: str):
+    """'ev:fav' is the tracking toggle-on: favorite + reminders in one action."""
     ref, _ = _split_ref_back(arg)
     event = await services.get_event_by_user_ref(session, ref)
     if event is None:
         return "Событие не найдено.", None, None
-    ok = await services.add_favorite(session, user, event.id)
-    note = "Добавлено в избранное ⭐" if ok else "Уже в избранном."
+    ok = await services.track_event(session, user, event)
+    note = "Отслеживаю — напомню перед началом 🔔" if ok else "Уже отслеживается 🔔"
     _, text, att = await _event_card_reply(session, user, arg)
     return note, text, att
 
@@ -136,25 +136,8 @@ async def _do_unfavorite(session: AsyncSession, user, arg: str):
     event = await services.get_event_by_user_ref(session, ref)
     if event is None:
         return "Событие не найдено.", None, None
-    ok = await services.remove_favorite(session, user, event.id)
-    note = "Убрано из избранного 💔" if ok else "Его и не было в избранном."
-    _, text, att = await _event_card_reply(session, user, arg)
-    return note, text, att
-
-
-async def _do_remind(session: AsyncSession, user, arg: str):
-    ref, _ = _split_ref_back(arg)
-    event = await services.get_event_by_user_ref(session, ref)
-    if event is None:
-        return "Событие не найдено.", None, None
-    if await services.has_pending_reminder(session, user, event.id):
-        note = "Напоминание уже стоит ⏰"
-    else:
-        fire_at = event.starts_at - timedelta(minutes=settings.reminder_lead_minutes)
-        await services.schedule_reminder(session, user, event.id, fire_at)
-        note = "Напомню за сутки до начала ⏰"
-    # Re-render the card so the user sees the button flipped to
-    # «⏰ Напомню ✓» — a bare notification toast is easy to miss in MAX.
+    ok = await services.untrack_event(session, user, event)
+    note = "Больше не отслеживается 🔕" if ok else "Оно и не отслеживалось."
     _, text, att = await _event_card_reply(session, user, arg)
     return note, text, att
 
@@ -186,7 +169,7 @@ async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, 
     if cmd == "subscriptions":
         return await _subs_screen(session, user)
     if cmd == "remind" and arg:
-        note, text, att = await _do_remind(session, user, arg)
+        note, text, att = await _do_favorite(session, user, arg)
         return (text or note or "Готово"), att
     if cmd == "report":
         if arg:
@@ -249,7 +232,7 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
     if action == "ev:unfav":
         return await _do_unfavorite(session, user, arg or "")
     if action == "ev:rem":
-        return await _do_remind(session, user, arg or "")
+        return await _do_favorite(session, user, arg or "")
     if action == "noop":
         return None, None, None
     if action == "sub:menu":

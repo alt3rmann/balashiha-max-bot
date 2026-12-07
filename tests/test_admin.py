@@ -270,3 +270,89 @@ async def test_list_view_filters(client, session, admin_creds):
     assert "Скрытое" in r.text and "Видимое" not in r.text
     r = await client.get("/admin?view=upcoming")
     assert r.status_code == 200
+
+
+async def test_settings_page_and_save(client, admin_creds, session):
+    await _login(client)
+    r = await client.get("/admin/settings")
+    assert r.status_code == 200 and "24" in r.text
+    r = await client.post("/admin/settings", data={"reminder_leads": "24, 6"}, follow_redirects=False)
+    assert r.status_code == 303
+    from app.services.settings import get_reminder_leads
+    assert await get_reminder_leads(session) == [24, 6]
+    r = await client.post("/admin/settings", data={"reminder_leads": "abc"})
+    assert r.status_code == 422
+
+
+async def test_users_pages(client, admin_creds, session):
+    await _login(client)
+    r = await client.post("/admin/events/new", data={**FORM, "title": "Отслеживаемое"}, follow_redirects=False)
+    assert r.status_code == 303
+    # create a user who tracks it
+    from app.models import User
+    from app.services import get_or_create_user, track_event
+    user = await get_or_create_user(session, max_user_id=777, username="testu", first_name="Тест")
+    ev = (await session.execute(select(Event).where(Event.title == "Отслеживаемое"))).scalar_one()
+    await track_event(session, user, ev)
+
+    r = await client.get("/admin/users")
+    assert r.status_code == 200 and "testu" in r.text
+    r = await client.get(f"/admin/users/{user.id}")
+    assert r.status_code == 200 and "Отслеживаемое" in r.text
+    # event edit shows the watcher
+    r = await client.get(f"/admin/events/{ev.id}/edit")
+    assert r.status_code == 200 and "testu" in r.text and "Отслеживают" in r.text
+
+
+async def test_cancel_event_broadcast(client, admin_creds, session, monkeypatch):
+    await _login(client)
+    await client.post("/admin/events/new", data={**FORM, "title": "Отменяемое"}, follow_redirects=False)
+    ev = (await session.execute(select(Event).where(Event.title == "Отменяемое"))).scalar_one()
+    from app.services import get_or_create_user, track_event, add_subscription
+    user = await get_or_create_user(session, max_user_id=888)
+    await track_event(session, user, ev)
+    user2 = await get_or_create_user(session, max_user_id=889)
+    await add_subscription(session, user2, None)  # подписан на всё
+
+    sent_calls = []
+    from app.bot import MaxApiClient
+    async def fake_send(self, user_id=None, chat_id=None, text=None, attachments=None):
+        sent_calls.append((user_id, text))
+        return {"ok": True}
+    monkeypatch.setattr(MaxApiClient, "send_message", fake_send)
+
+    r = await client.post(f"/admin/events/{ev.id}/cancel", follow_redirects=False)
+    assert r.status_code == 303
+    await session.refresh(ev)
+    assert ev.is_cancelled is True and ev.is_active is False
+    # both tracker and subscriber got the cancellation
+    assert len(sent_calls) == 2
+    assert all("отменено" in t.lower() for _, t in sent_calls)
+    # reminders cancelled
+    from app.models import Reminder
+    rows = (await session.execute(select(Reminder))).scalars().all()
+    assert all(x.status.value == "cancelled" for x in rows)
+    # no duplicate cancel broadcast
+    sent_calls.clear()
+    r = await client.post(f"/admin/events/{ev.id}/cancel", follow_redirects=False)
+    assert sent_calls == []
+
+
+async def test_notify_change_broadcast(client, admin_creds, session, monkeypatch):
+    await _login(client)
+    await client.post("/admin/events/new", data={**FORM, "title": "Изменяемое"}, follow_redirects=False)
+    ev = (await session.execute(select(Event).where(Event.title == "Изменяемое"))).scalar_one()
+    from app.services import get_or_create_user, track_event
+    user = await get_or_create_user(session, max_user_id=890)
+    await track_event(session, user, ev)
+
+    sent_calls = []
+    from app.bot import MaxApiClient
+    async def fake_send(self, user_id=None, chat_id=None, text=None, attachments=None):
+        sent_calls.append((user_id, text))
+        return {"ok": True}
+    monkeypatch.setattr(MaxApiClient, "send_message", fake_send)
+
+    r = await client.post(f"/admin/events/{ev.id}/notify-change", follow_redirects=False)
+    assert r.status_code == 303
+    assert len(sent_calls) == 1 and "изменилось" in sent_calls[0][1].lower()

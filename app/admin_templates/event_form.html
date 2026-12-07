@@ -33,6 +33,13 @@
 </div>
 {% endif %}
 
+{% if event and event.is_cancelled %}
+<div class="alert alert-error" role="alert">
+  <span class="alert-ic"><svg class="ic"><use href="#i-ban"/></svg></span>
+  <div><strong>Мероприятие отменено</strong> — скрыто из бота, отслеживающие получили рассылку. Внизу страницы можно снять отмену.</div>
+</div>
+{% endif %}
+
 <div class="form-layout">
 <form method="post" class="event-form" novalidate data-validate data-preview-source
       action="{{ '/admin/events/new' if not event else '/admin/events/' ~ event.id ~ '/edit' }}">
@@ -216,4 +223,51 @@
   <p class="preview-note"><svg class="ic"><use href="#i-info"/></svg><span>Как в боте. Карточка обновляется по мере ввода; точный вид появится после сохранения.</span></p>
 </aside>
 </div>
+
+{% if event %}
+<section class="panel" style="margin-top: 20px;">
+  <div class="panel-head"><svg class="ic"><use href="#i-users"/></svg>Отслеживают событие <span class="count">{{ (watchers or []) | length }}</span></div>
+  {% if watchers %}
+  <div class="table-wrap">
+  <table class="events">
+    <thead><tr><th>Пользователь</th><th>Напоминаний ждёт</th></tr></thead>
+    <tbody>
+      {% for w in watchers %}
+      <tr>
+        <td class="col-title"><a class="ev-title" href="/admin/users/{{ w.user.id }}">{{ watcher_label(w.user) }}</a>
+          <div class="ev-meta"><span class="muted">id {{ w.user.max_user_id }}</span></div></td>
+        <td>{% if w.pending %}<span class="status on"><i></i>{{ w.pending }}</span>{% else %}<span class="muted">нет (уже ушли или ещё рано создавать)</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div style="padding: 14px 20px;"><span class="muted">Пока никто не отслеживает. Сюда попадают те, кто нажал «🔔 Отслеживать» в боте.</span></div>
+  {% endif %}
+</section>
+
+<section class="panel" style="margin-top: 20px;">
+  <div class="panel-head"><svg class="ic"><use href="#i-send"/></svg>Рассылки и отмена</div>
+  <div style="padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
+    {% if not event.is_cancelled %}
+    <form method="post" action="/admin/events/{{ event.id }}/notify-change"
+          data-confirm="Разослать уведомление об изменении всем, кто отслеживает событие или подписан на его вид спорта?">
+      <button class="btn" type="submit"><svg class="ic"><use href="#i-send"/></svg>Оповестить об изменении</button>
+    </form>
+    <form method="post" action="/admin/events/{{ event.id }}/cancel"
+          data-confirm="Отменить мероприятие? Оно исчезнет из бота, а всем отслеживающим и подписчикам уйдёт рассылка об отмене.">
+      <button class="btn danger-solid" type="submit"><svg class="ic"><use href="#i-ban"/></svg>Отменить мероприятие…</button>
+    </form>
+    <span class="hint">Уведомления уходят тем, кто отслеживает событие, подписан на его вид спорта или на все события.</span>
+    {% else %}
+    <span class="status off"><i></i>мероприятие отменено</span>
+    <form method="post" action="/admin/events/{{ event.id }}/restore">
+      <button class="btn" type="submit"><svg class="ic"><use href="#i-check"/></svg>Снять отмену</button>
+    </form>
+    <span class="hint">Повторной рассылки при возврате нет — после снятия отмены событие останется скрытым, опубликуй вручную.</span>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
 {% endblock %}

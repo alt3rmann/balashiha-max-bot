@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Подписчики — Афиша Балашихи{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Подписчики <span class="count">{{ total }}</span></h1>
+    <p class="page-sub">Все, кто хоть раз писал боту: их подписки на виды спорта и отслеживаемые события.</p>
+  </div>
+</header>
+
+<section class="panel">
+  {% if not entries %}
+  <div class="empty">
+    <h2>Пока никого нет</h2>
+    <p>Подписчики появятся, когда жители начнут писать боту.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="events">
+    <thead>
+      <tr><th>Пользователь</th><th>Подписки</th><th>Отслеживает</th><th>С ботом с</th><th class="col-actions"><span class="sr-only">Действия</span></th></tr>
+    </thead>
+    <tbody>
+      {% for it in entries %}
+      <tr>
+        <td class="col-title">
+          <a class="ev-title" href="/admin/users/{{ it.user.id }}">{{ it.label }}</a>
+          <div class="ev-meta"><span class="muted">id {{ it.user.max_user_id }}</span>{% if it.user.username %}<span class="muted">@{{ it.user.username }}</span>{% endif %}</div>
+        </td>
+        <td>
+          {% if it.subs %}
+            {% for c in it.subs %}<span class="sport sport-inline" style="--h: 150">{{ c or "все события" }}</span> {% endfor %}
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td>{% if it.fav_count %}<span class="status on"><i></i>{{ it.fav_count }} соб.</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td><span class="muted">{{ it.user.created_at.strftime('%d.%m.%Y') }}</span></td>
+        <td class="col-actions">
+          <div class="actions">
+            <a class="icon-btn" href="/admin/users/{{ it.user.id }}" data-tip="Подробнее" aria-label="Подробнее"><svg class="ic"><use href="#i-eye"/></svg></a>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if pages > 1 %}
+  <nav class="pagination" aria-label="Страницы">
+    {% if page > 1 %}<a class="pg" href="/admin/users?page={{ page-1 }}"><svg class="ic"><use href="#i-chevron-left"/></svg></a>{% endif %}
+    <span class="pg-info">стр. {{ page }} из {{ pages }}</span>
+    {% if page < pages %}<a class="pg" href="/admin/users?page={{ page+1 }}"><svg class="ic"><use href="#i-chevron-right"/></svg></a>{% endif %}
+  </nav>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

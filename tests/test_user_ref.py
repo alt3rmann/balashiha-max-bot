@@ -86,7 +86,7 @@ async def test_fav_by_ref(session, seed_event):
     user = await _user(session)
     ref = services.event_ref(seed_event)
     reply, _ = await _handle_command(session, f"/fav {ref}", user)
-    assert reply.startswith("Добавлено в избранное")
+    assert reply.startswith("Отслеживаю")
     favs = await services.list_favorites(session, user)
     assert [e.id for e in favs] == [seed_event.id]
 
@@ -103,10 +103,10 @@ async def test_remind_by_ref(session, seed_event):
     user = await _user(session)
     ref = services.event_ref(seed_event)
     reply, _ = await _handle_command(session, f"/remind {ref}", user)
-    assert seed_event.title in reply or "Напомню" in reply
+    assert seed_event.title in reply or "Отслеживаю" in reply
     from app.models import Reminder
     rows = (await session.execute(select(Reminder))).scalars().all()
-    assert len(rows) == 1 and rows[0].event_id == seed_event.id
+    assert len(rows) >= 1 and all(r.event_id == seed_event.id for r in rows)
 
 
 @pytest.mark.asyncio

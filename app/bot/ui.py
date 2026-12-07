@@ -201,9 +201,9 @@ HELP_TEXT = (
     "📅 «Афиша» — ближайшие события. Над списком есть фильтры:\n"
     "🏷 вид спорта, 📆 период (сегодня/завтра/неделя/месяц), 🎂 возраст —\n"
     "их можно комбинировать, ❌ сбрасывает все. Нажми на событие в списке,\n"
-    "чтобы открыть карточку: там кнопки ⭐ «В избранное» и ⏰ «Напомнить».\n\n"
+    "чтобы открыть карточку: там кнопка 🔔 «Отслеживать» — пришлю напоминания перед началом.\n\n"
     "Команда /events <текст> ищет по виду спорта и названию.\n\n"
-    "⭐ «Избранное» — всё, что ты отметил.\n"
+    "🔔 «Отслеживаемое» — события, за которыми ты следишь.\n"
     "🔔 «Подписки» — пришлю новые события выбранной категории.\n\n"
     "Заметил ошибку в описании? Напиши сообщение вида:\n"
     "/report <что не так>"
@@ -212,7 +212,7 @@ HELP_TEXT = (
 
 def main_menu() -> tuple[str, list[dict[str, Any]]]:
     return MAIN_MENU_TEXT, keyboard(
-        [cb("📅 Афиша", "ev:list:0"), cb("⭐ Избранное", "fav:list:0")],
+        [cb("📅 Афиша", "ev:list:0"), cb("🔔 Отслеживаемое", "fav:list:0")],
         [cb("🔔 Подписки", "sub:menu"), cb("❓ Помощь", "help")],
     )
 
@@ -378,12 +378,12 @@ def age_picker_view(state: FilterState) -> tuple[str, list[dict[str, Any]]]:
 def favorites_list_view(events, offset: int, has_more: bool, *, total: int | None = None) -> tuple[str, list[dict[str, Any]]]:
     if not events and offset == 0:
         return (
-            "В избранном пока пусто.\nОткрой «Афишу», нажми на событие и добавь его в избранное ⭐.",
+            "Ты пока ничего не отслеживаешь.\nОткрой «Афишу», выбери событие и нажми 🔔 «Отслеживать».",
             keyboard([cb("📅 Афиша", "ev:list:0"), cb("🏠 Меню", "menu")]),
         )
     return events_list_view(
         events, offset, has_more,
-        title="⭐ Избранное", nav_prefix="fav:list", page_size=FAV_PAGE_SIZE,
+        title="🔔 Отслеживаемое", nav_prefix="fav:list", page_size=FAV_PAGE_SIZE,
         total=total,
     )
 
@@ -445,18 +445,13 @@ def event_card(ev, back: str | None = None, *, is_favorite: bool = False, is_rem
         if desc:
             lines += ["", desc]
 
-    fav_btn = (
-        cb("💔 Убрать из избранного", _state_payload("ev:unfav", ref, back))
+    track_btn = (
+        cb("🔕 Не отслеживать", _state_payload("ev:unfav", ref, back))
         if is_favorite else
-        cb("⭐ В избранное", _state_payload("ev:fav", ref, back))
-    )
-    rem_btn = (
-        cb("⏰ Напомню ✓", "noop")
-        if is_reminding else
-        cb("⏰ Напомнить", _state_payload("ev:rem", ref, back))
+        cb("🔔 Отслеживать", _state_payload("ev:fav", ref, back))
     )
     return "\n".join(lines), keyboard(
-        [fav_btn, rem_btn],
+        [track_btn],
         [cb("◀️ К списку", _back_payload(back)), cb("🏠 Меню", "menu")],
     )
 

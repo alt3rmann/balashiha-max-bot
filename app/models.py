@@ -79,6 +79,9 @@ class Event(Base):
     organizer: Mapped[str | None] = mapped_column(String(500), nullable=True)
     contact: Mapped[str | None] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Cancelled events stay in the DB (people were notified) but never show
+    # in the bot. Not overwritten by the importer — admin action only.
+    is_cancelled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
     __table_args__ = (UniqueConstraint("source", "external_id", name="uq_event_source_external"),)
@@ -118,10 +121,13 @@ class Reminder(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
     event_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("events.id", ondelete="CASCADE"))
     fire_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # Which lead interval this row belongs to (1440 = за сутки). Allows several
+    # pending reminders per user+event, one per configured interval.
+    lead_minutes: Mapped[int] = mapped_column(Integer, default=1440, server_default="1440")
     status: Mapped[ReminderStatus] = mapped_column(Enum(ReminderStatus), default=ReminderStatus.pending, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
-    __table_args__ = (UniqueConstraint("user_id", "event_id", name="uq_reminder_user_event"),)
+    __table_args__ = (UniqueConstraint("user_id", "event_id", "lead_minutes", name="uq_reminder_user_event_lead"),)
 
 
 class ErrorReport(Base):

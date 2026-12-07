@@ -103,7 +103,7 @@ async def list_events_filtered(
     starts_at <= end AND coalesce(ends_at, starts_at) >= start.
     `text` is a case-insensitive substring match on category OR title.
     """
-    stmt = select(Event).where(Event.is_active.is_(True))
+    stmt = select(Event).where(Event.is_active.is_(True), Event.is_cancelled.is_(False))
     if category:
         stmt = stmt.where(Event.category == category)
     start = start or datetime.now(timezone.utc)
@@ -139,7 +139,7 @@ async def count_events_filtered(
     Used for the "page x/y" indicator; Python-side filtering is capped at
     FILTER_CANDIDATE_CAP so the reported total is a lower bound at worst.
     """
-    stmt = select(Event).where(Event.is_active.is_(True))
+    stmt = select(Event).where(Event.is_active.is_(True), Event.is_cancelled.is_(False))
     if category:
         stmt = stmt.where(Event.category == category)
     start = start or datetime.now(timezone.utc)
@@ -172,7 +172,7 @@ async def list_categories(session: AsyncSession, limit: int = 20) -> list[str]:
     """Distinct non-null categories of active future-ish events, stable order."""
     stmt = (
         select(Event.category)
-        .where(Event.is_active.is_(True), Event.category.is_not(None))
+        .where(Event.is_active.is_(True), Event.is_cancelled.is_(False), Event.category.is_not(None))
         .distinct()
         .order_by(Event.category)
         .limit(limit)

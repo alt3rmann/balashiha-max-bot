@@ -2,7 +2,8 @@ from .events import upsert_events, list_events, list_events_filtered, count_even
 from .users import get_or_create_user
 from .favorites import add_favorite, remove_favorite, list_favorites, is_favorite
 from .subscriptions import add_subscription, list_subscriptions, remove_subscription
-from .reminders import schedule_reminder, due_reminders, mark_sent, has_pending_reminder
+from .reminders import schedule_reminder, due_reminders, mark_sent, has_pending_reminder, cancel_pending_reminders, cancel_event_reminders
+from .tracking import track_event, untrack_event, is_tracked, list_tracked
 from .reports import add_error_report
 from . import inbox
 
@@ -12,7 +13,8 @@ __all__ = [
     "get_or_create_user",
     "add_favorite", "remove_favorite", "list_favorites", "is_favorite",
     "add_subscription", "list_subscriptions", "remove_subscription",
-    "schedule_reminder", "due_reminders", "mark_sent", "has_pending_reminder",
+    "schedule_reminder", "due_reminders", "mark_sent", "has_pending_reminder", "cancel_pending_reminders", "cancel_event_reminders",
+    "track_event", "untrack_event", "is_tracked", "list_tracked",
     "add_error_report",
     "inbox",
 ]
