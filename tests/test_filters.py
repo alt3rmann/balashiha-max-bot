@@ -167,9 +167,12 @@ async def test_events_list_shows_filter_bar(session):
     text, att = ui.events_list_view(
         list(events)[:5], 0, has_more=True, filter_state=st,
         title="📅 Афиша: неделя")
-    bar = att[0]["payload"]["buttons"][0]
-    assert [b["payload"] for b in bar] == [
-        "ev:fcat:-1:w:x", "ev:fper:-1:w:x", "ev:fage:-1:w:x", "ev:fl:-1:a:x:0"]
+    rows = att[0]["payload"]["buttons"]
+    # two-row filter bar: [sport, period] / [age, reset?]
+    assert [b["payload"] for b in rows[0]] == ["ev:fcat:-1:w:x", "ev:fper:-1:w:x"]
+    assert rows[1][0]["payload"] == "ev:fage:-1:w:x"
+    # active filter (per=w) -> reset button present
+    assert "ev:fl:-1:a:x:0" in [b["payload"] for b in rows[1]]
     nav = att[0]["payload"]["buttons"][-1]
     assert "ev:fl:-1:w:x:5" in [b["payload"] for b in nav]
     assert "неделя" in text
@@ -232,9 +235,10 @@ async def test_callback_picker_and_reset(session, seed_event):
     payloads = [b["payload"] for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     assert "ev:fl:-1:w:x:0" in payloads
 
-    await handler.handle_update(session, _callback_update("ev:fl:-1:a:x:0"), client)
-    bar = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"][0]
-    assert bar[3]["payload"] == "ev:fl:-1:a:x:0"  # ❌ reset
+    await handler.handle_update(session, _callback_update("ev:fl:-1:w:x:0"), client)
+    rows = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"]
+    reset_payloads = [b["payload"] for row in rows for b in row if "Сбросить" in b["text"]]
+    assert "ev:fl:-1:a:x:0" in reset_payloads  # ❌ reset
 
 
 async def test_events_command_text_search(session):

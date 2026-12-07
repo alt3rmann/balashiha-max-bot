@@ -86,7 +86,7 @@ async def _events_screen(
             title += f": {label}"
     return ui.events_list_view(
         events[: ui.PAGE_SIZE], state.offset, has_more,
-        title=title, filter_state=state, total=total,
+        title=title, filter_state=state, total=total, categories=categories,
     )
 
 

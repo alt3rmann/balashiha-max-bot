@@ -75,11 +75,11 @@ async def test_events_list_view_buttons(seed_event):
     text, att = ui.events_list_view(events, 0, has_more=False)
     ref = __import__("app.services", fromlist=["event_ref"]).event_ref(seed_event)
     assert "Афиша" in text
-    assert "1. " in text
+    assert seed_event.title in text
     rows = att[0]["payload"]["buttons"]
-    # one button per event → the card, carrying back-state (offset 0)
+    # compact numbered button opens the card, carrying back-state (offset 0)
     assert [b["payload"] for b in rows[0]] == [f"ev:view:{ref}:0"]
-    assert seed_event.title in rows[0][0]["text"]
+    assert rows[0][0]["text"] == "1"
     # nav row: menu only (no paging when single page)
     assert [b["payload"] for b in rows[-1]] == ["menu"]
 
@@ -105,7 +105,7 @@ async def test_events_list_pagination(session):
     nav2 = [b["payload"] for b in att2[0]["payload"]["buttons"][-1]]
     assert "ev:list:0" in nav2  # ◀️ back to first page
     assert "2/2" in [b["text"] for b in att2[0]["payload"]["buttons"][-1]]
-    assert "6. " in text2
+    assert "6️⃣" in text2
 
 
 async def test_event_card(seed_event):

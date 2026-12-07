@@ -224,40 +224,57 @@ def help_screen() -> tuple[str, list[dict[str, Any]]]:
 BUTTON_TITLE_LEN = 30
 
 
-def _event_button_title(i: int, title: str) -> str:
-    """'N. Название…' — short label so it's clear which event the button opens."""
-    title = (title or "").strip()
-    if len(title) > BUTTON_TITLE_LEN:
-        title = title[: BUTTON_TITLE_LEN - 1].rstrip() + "…"
-    return f"{i}. {title or 'Подробнее'}"
-
-
 def _event_rows(events, start_index: int, view_payload) -> list[list[dict[str, Any]]]:
-    """One row per event; view_payload(ref) -> 'ev:view:…' carrying back-state."""
-    rows = []
+    """One compact row of numbered buttons (1..5); details live in the text
+    above, so mobile buttons stay short and never truncate."""
+    row = []
     for i, ev in enumerate(events, start=start_index):
-        rows.append([cb(_event_button_title(i, ev.title), view_payload(services.event_ref(ev)))])
-    return rows
+        row.append(cb(str(i), view_payload(services.event_ref(ev))))
+    return [row] if row else []
+
+
+def _weekday(dt: datetime | None) -> str:
+    """'чт 18.12' style short date with weekday in Russian."""
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local = dt.astimezone(MSK)
+    wd = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"][local.weekday()]
+    return f"{wd} {local.strftime('%d.%m')}"
 
 
 def _event_lines(events, start_index: int) -> list[str]:
     lines = []
     for i, ev in enumerate(events, start=start_index):
-        line = f"{i}. {fmt_dt(ev.starts_at)} — {ev.title}"
-        if ev.location:
-            line += f"\n   📍 {ev.location}"
-        lines.append(line)
+        if i > start_index:
+            lines.append("")  # visual separator between events
+        lines.append(f"{i}️⃣ {ev.title}")
+        when = _weekday(ev.starts_at)
+        t = fmt_dt(ev.starts_at, "%H:%M")
+        lines.append(f"🕐 {when} в {t}")
+        place = ev.location or ev.district
+        if place:
+            lines.append(f"📍 {place}")
     return lines
 
 
-def _filter_rows(state: FilterState) -> list[list[dict[str, Any]]]:
-    """Filter bar: pickers + reset. Choosing a value always resets offset."""
-    return [[
-        cb("🏷 Вид спорта", state.picker_payload("fcat")),
-        cb("📆 Период", state.picker_payload("fper")),
-        cb("🎂 Возраст", state.picker_payload("fage")),
-        cb("❌", DEFAULT_FILTER.list_payload(0)),
-    ]]
+def _filter_rows(state: FilterState, categories: list[str] | None = None) -> list[list[dict[str, Any]]]:
+    """Filter bar in two short rows so labels fit on mobile. Buttons carry
+    the current choice; reset appears only when a filter is active."""
+    cat_lbl = "🏷 Вид спорта"
+    if categories and 0 <= state.cat < len(categories):
+        name = categories[state.cat]
+        cat_lbl = f"🏷 {name[:12]}" + ("…" if len(name) > 12 else "")
+    per_lbl = "📆 Период" if state.per == "a" else f"📆 {PERIOD_LABELS[state.per]}"
+    age_lbl = "🎂 Возраст" if state.age == "x" else f"🎂 {AGE_LABELS[state.age]}"
+    rows = [
+        [cb(cat_lbl, state.picker_payload("fcat")), cb(per_lbl, state.picker_payload("fper"))],
+        [cb(age_lbl, state.picker_payload("fage"))],
+    ]
+    if not state.is_empty():
+        rows[1].append(cb("❌ Сбросить фильтры", DEFAULT_FILTER.list_payload(0)))
+    return rows
 
 
 def events_list_view(
@@ -270,6 +287,7 @@ def events_list_view(
     page_size: int = PAGE_SIZE,
     filter_state: FilterState | None = None,
     total: int | None = None,
+    categories: list[str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Paginated list: optional filter bar + numbered lines + one button per
     event (opens the card) + nav row.
@@ -278,7 +296,7 @@ def events_list_view(
     return to this exact page/filter. `total` (matches overall, not just this
     page) drives the 'стр. x/y' indicator.
     """
-    filter_rows = _filter_rows(filter_state) if filter_state is not None else []
+    filter_rows = _filter_rows(filter_state, categories) if filter_state is not None else []
 
     if not events:
         text = (
@@ -299,7 +317,7 @@ def events_list_view(
 
     lines = [title]
     lines += _event_lines(events, offset + 1)
-    lines.append("\nНажми на событие, чтобы открыть карточку.")
+    lines.append("\nОткрыть карточку — кнопка с номером ниже 👇")
 
     rows = filter_rows + _event_rows(
         events, offset + 1, lambda ref: f"ev:view:{ref}:{back_code}")
