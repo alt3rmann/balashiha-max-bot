@@ -22,13 +22,18 @@ logger = logging.getLogger(__name__)
 # ---------- update parsing ----------
 
 def _sender(update: dict[str, Any]) -> tuple[int | None, dict[str, Any]]:
-    """Resolve the acting user from message.sender / update.user / callback.user."""
+    """Resolve the acting user from message.sender / update.user / callback.user.
+
+    In message_callback the embedded message.sender is the bot that posted the
+    original keyboard message, while callback.user is the human who pressed it.
+    Prefer callback.user so bot-identity filtering does not kill all buttons.
+    """
     msg = update.get("message") or {}
     cb = update.get("callback") or {}
-    sender = msg.get("sender") or update.get("user") or cb.get("user") or {}
+    sender = cb.get("user") or update.get("user") or msg.get("sender") or {}
     uid = sender.get("user_id") or sender.get("id")
     try:
-        return int(uid), sender
+        return (int(uid) if uid is not None else None), sender
     except (TypeError, ValueError):
         return None, sender
 

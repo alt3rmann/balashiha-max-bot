@@ -259,3 +259,25 @@ async def test_callback_help(session):
     client = FakeClient()
     await handler.handle_update(session, _callback_update("help"), client)
     assert "/report" in client.answered[0]["message"]["text"]
+
+
+async def test_callback_actor_uses_callback_user_not_bot_message_sender(session, seed_event):
+    """Regression: MAX embeds the bot as message.sender in callbacks; the real
+    actor is callback.user. Buttons must keep working."""
+    from app.models import User
+    client = FakeClient()
+    upd = {
+        "update_type": "message_callback",
+        "callback": {
+            "callback_id": "cb-bot-sender",
+            "payload": "help",
+            "user": {"user_id": 35423147, "first_name": "Дмитрий", "is_bot": False},
+        },
+        "message": {
+            "sender": {"user_id": 599851426, "username": "my_sportbalashiha_bot", "is_bot": True},
+            "body": {"text": "menu"},
+        },
+    }
+    await handler.handle_update(session, upd, client)
+    assert client.answered, "callback was ignored as bot echo"
+    assert (await session.execute(select(User))).scalar_one().max_user_id == 35423147
