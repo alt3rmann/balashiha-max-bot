@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}{{ "Новое событие" if not event else "Редактирование" }} — Админка{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ "Новое событие" if not event else "Правка события" }}</h1>
+  <a class="btn ghost" href="/admin">← к списку</a>
+</div>
+
+{% if errors %}
+<div class="flash flash-error">
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<div class="cols">
+<form method="post" class="card form" action="{{ '/admin/events/new' if not event else '/admin/events/' ~ event.id ~ '/edit' }}">
+  <label>Название *
+    <input type="text" name="title" value="{{ data.title }}" required>
+  </label>
+  <div class="row">
+    <label>Вид спорта
+      <input type="text" name="category" value="{{ data.category }}">
+    </label>
+    <label>Район / мкр
+      <input type="text" name="district" value="{{ data.district }}">
+    </label>
+  </div>
+  <div class="row">
+    <label>Начало (МСК) *
+      <input type="datetime-local" name="starts_at" value="{{ data.starts_at }}" required>
+    </label>
+    <label>Окончание (МСК)
+      <input type="datetime-local" name="ends_at" value="{{ data.ends_at }}">
+    </label>
+  </div>
+  <label>Место
+    <input type="text" name="location" value="{{ data.location }}">
+  </label>
+  <label>Описание
+    <textarea name="description" rows="4">{{ data.description }}</textarea>
+  </label>
+  <div class="row">
+    <label>Для кого
+      <input type="text" name="audience" value="{{ data.audience }}">
+    </label>
+    <div class="row tight">
+      <label>Возраст от
+        <input type="number" name="age_from" min="0" max="120" value="{{ data.age_from }}">
+      </label>
+      <label>до
+        <input type="number" name="age_to" min="0" max="120" value="{{ data.age_to }}">
+      </label>
+    </div>
+  </div>
+  <div class="row">
+    <label>Участие (формат)
+      <input type="text" name="participation" value="{{ data.participation }}">
+    </label>
+    <label>Цена
+      <input type="text" name="price" value="{{ data.price }}">
+    </label>
+  </div>
+  <label>Регистрация (ссылка)
+    <input type="text" name="registration" value="{{ data.registration }}">
+  </label>
+  <label>Ссылка на событие
+    <input type="text" name="url" value="{{ data.url }}">
+  </label>
+  <div class="row">
+    <label>Организатор
+      <input type="text" name="organizer" value="{{ data.organizer }}">
+    </label>
+    <label>Контакт
+      <input type="text" name="contact" value="{{ data.contact }}">
+    </label>
+  </div>
+  <div class="checks">
+    <label class="check"><input type="checkbox" name="is_free" {% if data.is_free %}checked{% endif %}> Бесплатно</label>
+    <label class="check"><input type="checkbox" name="is_active" {% if data.is_active %}checked{% endif %}> Опубликовано (показывать в боте)</label>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="btn primary">Сохранить</button>
+    {% if event %}
+    <a class="btn ghost" href="/admin">Отмена</a>
+    {% endif %}
+  </div>
+</form>
+
+{% if preview %}
+<aside class="card preview">
+  <h2>Как в боте</h2>
+  <pre class="bot-card">{{ preview }}</pre>
+</aside>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}События — Админка{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>События <span class="muted">({{ total }})</span></h1>
+  <a class="btn primary" href="/admin/events/new">+ Новое событие</a>
+</div>
+
+<form method="get" action="/admin" class="filters">
+  <input type="search" name="q" value="{{ q }}" placeholder="Поиск по названию…">
+  <select name="category">
+    <option value="">Все виды спорта</option>
+    {% for c in categories %}
+    <option value="{{ c }}" {% if c == category %}selected{% endif %}>{{ c }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn" type="submit">Найти</button>
+  {% if q or category %}<a class="btn ghost" href="/admin">Сбросить</a>{% endif %}
+</form>
+
+{% if not events %}
+<p class="muted">Событий не найдено.</p>
+{% else %}
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr>
+      <th>Начало (МСК)</th><th>Название</th><th>Вид спорта</th><th>Место</th><th>Статус</th><th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for e in events %}
+    <tr class="{{ '' if e.is_active else 'row-hidden' }}">
+      <td class="nowrap">{{ fmt_msk(e.starts_at) }}</td>
+      <td><a href="/admin/events/{{ e.id }}/edit">{{ e.title }}</a></td>
+      <td>{{ e.category or "—" }}</td>
+      <td>{{ e.location or "—" }}</td>
+      <td>
+        {% if e.is_active %}<span class="badge ok">в боте</span>
+        {% else %}<span class="badge muted-badge">скрыто</span>{% endif %}
+      </td>
+      <td class="actions nowrap">
+        <a class="btn small" href="/admin/events/{{ e.id }}/edit">Править</a>
+        <form method="post" action="/admin/events/{{ e.id }}/toggle" class="inline">
+          <button class="btn small" type="submit">{{ "Скрыть" if e.is_active else "Показать" }}</button>
+        </form>
+        <form method="post" action="/admin/events/{{ e.id }}/delete" class="inline"
+              onsubmit="return confirm('Удалить «{{ e.title|e }}» безвозвратно?');">
+          <button class="btn small danger" type="submit">Удалить</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+
+{% if pages > 1 %}
+<nav class="pagination">
+  {% if page > 1 %}<a class="btn small" href="/admin?page={{ page-1 }}&q={{ q }}&category={{ category }}">←</a>{% endif %}
+  <span>стр. {{ page }} / {{ pages }}</span>
+  {% if page < pages %}<a class="btn small" href="/admin?page={{ page+1 }}&q={{ q }}&category={{ category }}">→</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+{% endblock %}

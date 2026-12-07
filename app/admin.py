@@ -1,0 +1,365 @@
+"""Server-rendered admin UI (/admin): login, event CRUD, import control.
+
+No SPA: FastAPI + Jinja2 + a single local CSS file. Auth is a signed
+session cookie (SessionMiddleware in main.py); credentials come from
+ADMIN_USERNAME/ADMIN_PASSWORD env. When unset the whole /admin returns 503.
+"""
+import json
+import logging
+import secrets
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .bot.ui import event_card
+from .config import settings
+from .db import get_session
+from .models import Event
+from .services.settings import get_import_last, is_import_enabled, set_setting, IMPORT_ENABLED_KEY, IMPORT_LAST_KEY
+
+logger = logging.getLogger(__name__)
+MSK = ZoneInfo("Europe/Moscow")
+PAGE_SIZE = 20
+
+templates = Jinja2Templates(directory=str(Path(__file__).parent / "admin_templates"))
+
+router = APIRouter(prefix="/admin")
+
+
+def admin_configured() -> bool:
+    return bool(settings.admin_username and settings.admin_password)
+
+
+def _require_admin(request: Request) -> None:
+    """Gate for every /admin page: 503 when unconfigured, redirect to login
+    when unauthenticated."""
+    if not admin_configured():
+        raise HTTPException(status_code=503, detail="admin is not configured")
+    if not request.session.get("admin"):
+        raise HTTPException(status_code=303, headers={"Location": "/admin/login"})
+
+
+def _flash(request: Request, text: str, kind: str = "ok") -> None:
+    request.session.setdefault("flash", []).append({"kind": kind, "text": text})
+
+
+def _pop_flash(request: Request) -> list[dict]:
+    return request.session.pop("flash", [])
+
+
+def _ctx(request: Request, **kw) -> dict:
+    return {"request": request, "flashes": _pop_flash(request), **kw}
+
+
+def _to_msk_input(dt: datetime | None) -> str:
+    """datetime-local input value in Europe/Moscow."""
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(MSK).strftime("%Y-%m-%dT%H:%M")
+
+
+def fmt_msk(dt: datetime | None, fmt: str = "%d.%m.%Y %H:%M") -> str:
+    if dt is None:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(MSK).strftime(fmt)
+
+
+def _parse_dt_local(value: str | None) -> datetime | None:
+    """Parse a datetime-local value as Moscow time -> aware UTC."""
+    if not value:
+        return None
+    dt = datetime.fromisoformat(value.strip())
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=MSK)
+    return dt.astimezone(timezone.utc)
+
+
+def _age_bounds(age: str | None) -> tuple[str, str]:
+    from .services import parse_age_range
+    rng = parse_age_range(age)
+    if rng is None:
+        return "", ""
+    return str(rng[0]), str(rng[1])
+
+
+def _event_form_data(ev: Event | None) -> dict:
+    if ev is None:
+        return {"is_free": True, "is_active": True}
+    age_from, age_to = _age_bounds(ev.age)
+    return {
+        "title": ev.title or "", "category": ev.category or "",
+        "description": ev.description or "", "location": ev.location or "",
+        "district": ev.district or "", "audience": ev.audience or "",
+        "organizer": ev.organizer or "", "contact": ev.contact or "",
+        "url": ev.url or "", "registration": ev.registration or "",
+        "participation": ev.participation or "", "price": ev.price or "",
+        "starts_at": _to_msk_input(ev.starts_at),
+        "ends_at": _to_msk_input(ev.ends_at),
+        "age_from": age_from, "age_to": age_to,
+        "is_free": ev.is_free, "is_active": ev.is_active,
+    }
+
+
+def _form_to_fields(form: dict) -> tuple[dict, list[str]]:
+    """Validate raw form dict -> (model field values, errors)."""
+    errors: list[str] = []
+    title = (form.get("title") or "").strip()
+    if not title:
+        errors.append("Название обязательно")
+
+    try:
+        starts_at = _parse_dt_local(form.get("starts_at"))
+    except ValueError:
+        starts_at = None
+        errors.append("Некорректная дата начала")
+    if starts_at is None and "Некорректная дата начала" not in errors:
+        errors.append("Дата начала обязательна")
+
+    try:
+        ends_at = _parse_dt_local(form.get("ends_at"))
+    except ValueError:
+        ends_at = None
+        errors.append("Некорректная дата окончания")
+    if starts_at and ends_at and ends_at < starts_at:
+        errors.append("Дата окончания раньше даты начала — конец проигнорирован")
+        ends_at = None
+
+    age_from = (form.get("age_from") or "").strip()
+    age_to = (form.get("age_to") or "").strip()
+    age = None
+    if age_from or age_to:
+        try:
+            lo = int(age_from) if age_from else None
+            hi = int(age_to) if age_to else None
+            if (lo is not None and lo < 0) or (hi is not None and hi < 0):
+                raise ValueError
+            if lo is not None and hi is not None:
+                if lo > hi:
+                    lo, hi = hi, lo
+                age = f"{lo}-{hi}"
+            else:
+                age = str(lo if lo is not None else hi)
+        except ValueError:
+            errors.append("Возраст «от/до» должен быть неотрицательным числом")
+
+    fields = {
+        "title": title,
+        "description": (form.get("description") or "").strip() or None,
+        "category": (form.get("category") or "").strip() or None,
+        "location": (form.get("location") or "").strip() or None,
+        "district": (form.get("district") or "").strip() or None,
+        "audience": (form.get("audience") or "").strip() or None,
+        "organizer": (form.get("organizer") or "").strip() or None,
+        "contact": (form.get("contact") or "").strip() or None,
+        "url": (form.get("url") or "").strip() or None,
+        "registration": (form.get("registration") or "").strip() or None,
+        "participation": (form.get("participation") or "").strip() or None,
+        "price": (form.get("price") or "").strip() or None,
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+        "age": age,
+        "is_free": form.get("is_free") == "on",
+        "is_active": form.get("is_active") == "on",
+    }
+    return fields, errors
+
+
+async def _list_categories_all(session: AsyncSession) -> list[str]:
+    stmt = (
+        select(Event.category)
+        .where(Event.category.is_not(None))
+        .distinct()
+        .order_by(Event.category)
+    )
+    return [c for c in (await session.execute(stmt)).scalars() if c]
+
+
+# ---------------- auth ----------------
+
+@router.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if not admin_configured():
+        raise HTTPException(status_code=503, detail="admin is not configured")
+    if request.session.get("admin"):
+        return RedirectResponse("/admin", status_code=303)
+    return templates.TemplateResponse(request, "login.html", _ctx(request))
+
+
+@router.post("/login")
+async def login_submit(
+    request: Request,
+    username: str = Form(default=""),
+    password: str = Form(default=""),
+):
+    if not admin_configured():
+        raise HTTPException(status_code=503, detail="admin is not configured")
+    if secrets.compare_digest(username, settings.admin_username) and secrets.compare_digest(
+        password, settings.admin_password
+    ):
+        request.session["admin"] = True
+        return RedirectResponse("/admin", status_code=303)
+    _flash(request, "Неверный логин или пароль", "error")
+    return RedirectResponse("/admin/login", status_code=303)
+
+
+@router.post("/logout")
+async def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/admin/login", status_code=303)
+
+
+# ---------------- events list ----------------
+
+@router.get("", response_class=HTMLResponse)
+async def events_index(
+    request: Request,
+    q: str = "",
+    category: str = "",
+    page: int = 1,
+    session: AsyncSession = Depends(get_session),
+):
+    _require_admin(request)
+    page = max(1, page)
+    stmt = select(Event).order_by(Event.starts_at.desc())
+    if category:
+        stmt = stmt.where(Event.category == category)
+    rows = list((await session.execute(stmt)).scalars())
+    if q:
+        needle = q.strip().lower()
+        rows = [e for e in rows if needle in (e.title or "").lower()]
+    total = len(rows)
+    events = rows[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    categories = await _list_categories_all(session)
+    return templates.TemplateResponse(request, "events_list.html", _ctx(
+        request, events=events, q=q, category=category, categories=categories,
+        page=page, pages=pages, total=total, fmt_msk=fmt_msk,
+    ))
+
+
+# ---------------- create / edit ----------------
+
+@router.get("/events/new", response_class=HTMLResponse)
+async def event_new(request: Request):
+    _require_admin(request)
+    return templates.TemplateResponse(request, "event_form.html", _ctx(
+        request, event=None, data=_event_form_data(None), errors=[], preview=None,
+    ))
+
+
+@router.post("/events/new")
+async def event_create(request: Request, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    form = dict(await request.form())
+    fields, errors = _form_to_fields(form)
+    data = _event_form_data(None) | {k: v for k, v in form.items()}
+    data["is_free"] = form.get("is_free") == "on"
+    data["is_active"] = form.get("is_active") == "on"
+    if errors:
+        return templates.TemplateResponse(request, "event_form.html", _ctx(
+            request, event=None, data=data, errors=errors, preview=None,
+        ), status_code=422)
+    ev = Event(source="admin", external_id=uuid.uuid4().hex, **fields)
+    session.add(ev)
+    await session.commit()
+    _flash(request, "Событие создано")
+    return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+
+
+async def _get_event_or_404(session: AsyncSession, event_id: str) -> Event:
+    try:
+        uid = uuid.UUID(event_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="event not found")
+    ev = (await session.execute(select(Event).where(Event.id == uid))).scalar_one_or_none()
+    if ev is None:
+        raise HTTPException(status_code=404, detail="event not found")
+    return ev
+
+
+@router.get("/events/{event_id}/edit", response_class=HTMLResponse)
+async def event_edit(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    ev = await _get_event_or_404(session, event_id)
+    preview = event_card(ev)[0]
+    return templates.TemplateResponse(request, "event_form.html", _ctx(
+        request, event=ev, data=_event_form_data(ev), errors=[], preview=preview,
+    ))
+
+
+@router.post("/events/{event_id}/edit")
+async def event_update(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    ev = await _get_event_or_404(session, event_id)
+    form = dict(await request.form())
+    fields, errors = _form_to_fields(form)
+    if errors:
+        data = _event_form_data(ev) | {k: v for k, v in form.items()}
+        data["is_free"] = form.get("is_free") == "on"
+        data["is_active"] = form.get("is_active") == "on"
+        return templates.TemplateResponse(request, "event_form.html", _ctx(
+            request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
+        ), status_code=422)
+    for k, v in fields.items():
+        setattr(ev, k, v)
+    ev.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    _flash(request, "Событие сохранено")
+    return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+
+
+@router.post("/events/{event_id}/toggle")
+async def event_toggle(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    ev = await _get_event_or_404(session, event_id)
+    ev.is_active = not ev.is_active
+    ev.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    _flash(request, "Событие опубликовано" if ev.is_active else "Событие скрыто из бота")
+    return RedirectResponse(request.headers.get("referer") or "/admin", status_code=303)
+
+
+@router.post("/events/{event_id}/delete")
+async def event_delete(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    ev = await _get_event_or_404(session, event_id)
+    await session.delete(ev)
+    await session.commit()
+    _flash(request, "Событие удалено")
+    return RedirectResponse("/admin", status_code=303)
+
+
+# ---------------- import ----------------
+
+@router.get("/import", response_class=HTMLResponse)
+async def import_page(request: Request, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    enabled = await is_import_enabled(session)
+    last = await get_import_last(session)
+    return templates.TemplateResponse(request, "import.html", _ctx(
+        request, enabled=enabled, last=last,
+        source_url_configured=bool(settings.google_sheets_csv_url),
+    ))
+
+
+@router.post("/import/toggle")
+async def import_toggle(request: Request, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    enabled = await is_import_enabled(session)
+    await set_setting(session, IMPORT_ENABLED_KEY, "0" if enabled else "1")
+    _flash(request, "Автоимпорт выключен" if enabled else "Автоимпорт включён")
+    return RedirectResponse("/admin/import", status_code=303)
+
+
+__all__ = ["router", "admin_configured", "IMPORT_ENABLED_KEY", "IMPORT_LAST_KEY"]

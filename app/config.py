@@ -25,5 +25,12 @@ class Settings(BaseSettings):
     reminder_poll_seconds: int = 60
     reminder_lead_minutes: int = 1440
 
+    # Admin web UI (/admin). When username/password are empty the admin is
+    # closed (503). Secret key signs the session cookie; when empty a random
+    # per-process key is generated (sessions die on restart — acceptable).
+    admin_username: str = ""
+    admin_password: str = ""
+    admin_secret_key: str = ""
+
 
 settings = Settings()

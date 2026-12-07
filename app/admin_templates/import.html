@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Импорт — Админка{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Импорт из Google Sheets</h1></div>
+
+<div class="card">
+  <p>
+    Автоимпорт (воркер опрашивает таблицу раз в минуту):
+    {% if enabled %}<span class="badge ok">включён</span>
+    {% else %}<span class="badge muted-badge">выключен</span>{% endif %}
+  </p>
+  <form method="post" action="/admin/import/toggle" class="inline">
+    <button class="btn" type="submit">{{ "Выключить" if enabled else "Включить" }}</button>
+  </form>
+  {% if not source_url_configured %}
+  <p class="muted">GOOGLE_SHEETS_CSV_URL не задан — импорту неоткуда читать.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Последний импорт</h2>
+  {% if last %}
+  <dl class="kv">
+    <dt>Время (МСК)</dt><dd>{{ last.finished_at_msk or "—" }}</dd>
+    <dt>Создано</dt><dd>{{ last.created }}</dd>
+    <dt>Обновлено</dt><dd>{{ last.updated }}</dd>
+    <dt>Строк с ошибками/пропусков</dt><dd>{{ last.issues }}</dd>
+  </dl>
+  {% if last.issue_messages %}
+  <details>
+    <summary>Детали ({{ last.issue_messages|length }})</summary>
+    <ul class="issues">
+      {% for m in last.issue_messages[:50] %}<li>{{ m }}</li>{% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  {% else %}
+  <p class="muted">Импорт ещё не запускался (или статистика не записана).</p>
+  {% endif %}
+</div>
+{% endblock %}

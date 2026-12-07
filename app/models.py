@@ -134,6 +134,16 @@ class ErrorReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Setting(Base):
+    """Generic key-value store for runtime flags (e.g. auto-import toggle)
+    and small operator-visible state (last import stats)."""
+
+    __tablename__ = "settings"
+
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class InboxEvent(Base):
     """Idempotency inbox for incoming MAX webhook updates."""
 

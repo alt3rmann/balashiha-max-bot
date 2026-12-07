@@ -5,8 +5,10 @@ No polling of the MAX API — webhooks are the only inbound transport.
 """
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from app.bot import MaxApiClient
 from app.config import settings
@@ -21,16 +23,40 @@ logger = logging.getLogger("worker")
 
 
 async def import_once() -> None:
+    """One import cycle. Skips silently when the admin disabled auto-import
+    (settings key import_enabled='0'); records last-run stats under
+    import_last for /admin/import."""
+    from app.services.settings import IMPORT_LAST_KEY, is_import_enabled, set_setting
+
+    async with SessionLocal() as session:
+        if not await is_import_enabled(session):
+            logger.info("import: skipped (disabled in admin)")
+            return
+
     importer = GoogleSheetsImporter()
     result = importer.fetch_result()
     for issue in result.issues:
         logger.warning("import row %s [%s] %s", issue.row, issue.code, issue.message)
-    if not result.events:
+
+    created = updated = 0
+    if result.events:
+        async with SessionLocal() as session:
+            created, updated = await upsert_events(session, result.events)
+    else:
         logger.info("import: no events fetched")
-        return
+
+    last = {
+        "finished_at_msk": datetime.now(timezone.utc)
+        .astimezone(ZoneInfo("Europe/Moscow"))
+        .strftime("%d.%m.%Y %H:%M:%S"),
+        "created": created,
+        "updated": updated,
+        "issues": len(result.issues),
+        "issue_messages": [f"row {i.row} [{i.code}] {i.message}" for i in result.issues[:50]],
+    }
     async with SessionLocal() as session:
-        created, updated = await upsert_events(session, result.events)
-    logger.info("import: %d created, %d updated", created, updated)
+        await set_setting(session, IMPORT_LAST_KEY, json.dumps(last, ensure_ascii=False))
+    logger.info("import: %d created, %d updated, %d issues", created, updated, len(result.issues))
 
 
 async def deliver_due_reminders(client: MaxApiClient) -> None:
