@@ -1,66 +1,142 @@
 {% extends "base.html" %}
-{% block title %}События — Админка{% endblock %}
+{% block title %}События — Афиша Балашихи{% endblock %}
 {% block content %}
-<div class="page-head">
-  <h1>События <span class="muted">({{ total }})</span></h1>
-  <a class="btn primary" href="/admin/events/new">+ Новое событие</a>
-</div>
+<header class="page-head">
+  <div>
+    <h1>События <span class="count">{{ total }}</span></h1>
+    <p class="page-sub">Всё, что жители видят в боте. Скрытые события остаются здесь, но в боте не показываются.</p>
+  </div>
+  <a class="btn primary" href="/admin/events/new"><svg class="ic"><use href="#i-plus"/></svg>Новое событие</a>
+</header>
 
-<form method="get" action="/admin" class="filters">
-  <input type="search" name="q" value="{{ q }}" placeholder="Поиск по названию…">
-  <select name="category">
-    <option value="">Все виды спорта</option>
-    {% for c in categories %}
-    <option value="{{ c }}" {% if c == category %}selected{% endif %}>{{ c }}</option>
+<section class="stat-row" aria-label="Сводка">
+  <div class="stat">
+    <span class="stat-ic tone-green"><svg class="ic"><use href="#i-eye"/></svg></span>
+    <span class="stat-num">{{ stats.active }}</span><span class="stat-label">в боте</span>
+  </div>
+  <div class="stat">
+    <span class="stat-ic tone-slate"><svg class="ic"><use href="#i-eye-off"/></svg></span>
+    <span class="stat-num">{{ stats.hidden }}</span><span class="stat-label">скрыто</span>
+  </div>
+  <div class="stat">
+    <span class="stat-ic tone-orange"><svg class="ic"><use href="#i-calendar"/></svg></span>
+    <span class="stat-num">{{ stats.upcoming }}</span><span class="stat-label">ещё впереди</span>
+  </div>
+</section>
+
+<section class="panel">
+  <form method="get" action="/admin" class="toolbar" role="search">
+    <label class="search">
+      <svg class="ic"><use href="#i-search"/></svg>
+      <input type="search" name="q" value="{{ q }}" placeholder="Поиск по названию…" aria-label="Поиск по названию">
+    </label>
+    <label class="select">
+      <select name="category" aria-label="Вид спорта" data-autosubmit>
+        <option value="">Все виды спорта</option>
+        {% for c in categories %}
+        <option value="{{ c }}" {% if c == category %}selected{% endif %}>{{ c }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn" type="submit">Найти</button>
+    {% if q or category %}<a class="btn ghost" href="/admin"><svg class="ic"><use href="#i-x"/></svg>Сбросить</a>{% endif %}
+  </form>
+
+  {% if not events %}
+  <div class="empty">
+    <svg class="empty-art" viewBox="0 0 160 110" aria-hidden="true">
+      <rect x="10" y="18" width="140" height="84" rx="14" fill="#e8f3ee"/>
+      <rect x="22" y="30" width="116" height="60" rx="30" fill="none" stroke="#9ccbb7" stroke-width="3"/>
+      <path d="M80 30v60" stroke="#9ccbb7" stroke-width="3"/>
+      <circle cx="80" cy="60" r="12" fill="none" stroke="#9ccbb7" stroke-width="3"/>
+      <circle cx="118" cy="24" r="12" fill="#ff8a1f"/>
+      <path d="M112 24h12M118 18v12" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+    {% if q or category %}
+    <h2>Событий не найдено</h2>
+    <p>По этому запросу ничего нет. Попробуйте другое слово или сбросьте фильтр.</p>
+    <a class="btn" href="/admin">Показать все события</a>
+    {% else %}
+    <h2>Событий не найдено</h2>
+    <p>Пока афиша пуста. Добавьте первое событие вручную или включите импорт из Google-таблицы.</p>
+    <div class="empty-actions">
+      <a class="btn primary" href="/admin/events/new"><svg class="ic"><use href="#i-plus"/></svg>Добавить первое событие</a>
+      <a class="btn" href="/admin/import"><svg class="ic"><use href="#i-import"/></svg>Настроить импорт</a>
+    </div>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="events">
+    <thead>
+      <tr>
+        <th class="col-date">Начало (МСК)</th><th>Название</th><th class="col-sport">Вид спорта</th><th class="col-status">Статус</th><th class="col-actions"><span class="sr-only">Действия</span></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in events %}
+      {% set d = date_parts(e.starts_at) %}
+      <tr class="{{ '' if e.is_active else 'row-hidden' }} {{ 'row-past' if d and d.past else '' }}">
+        <td class="col-date">
+          {% if d %}
+          <div class="date-tile" title="{{ fmt_msk(e.starts_at) }}">
+            <span class="dt-day">{{ d.day }}</span>
+            <span class="dt-month">{{ d.month }}</span>
+          </div>
+          <div class="date-meta"><span>{{ d.weekday }}, {{ d.time }}</span><span class="muted">{{ d.year }}</span></div>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td class="col-title">
+          <a class="ev-title" href="/admin/events/{{ e.id }}/edit">{{ e.title }}</a>
+          <div class="ev-meta">
+            {% if e.location %}<span><svg class="ic"><use href="#i-pin"/></svg>{{ e.location }}</span>{% endif %}
+            {% if e.category %}<span class="sport sport-inline" style="--h: {{ sport_hue(e.category) }}">{{ e.category }}</span>{% endif %}
+            {% if d and d.past %}<span class="tag-past">прошло</span>{% endif %}
+          </div>
+        </td>
+        <td class="col-sport">
+          {% if e.category %}<span class="sport" style="--h: {{ sport_hue(e.category) }}">{{ e.category }}</span>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td class="col-status">
+          {% if e.is_active %}<span class="status on"><i></i>в боте</span>
+          {% else %}<span class="status off"><i></i>скрыто</span>{% endif %}
+        </td>
+        <td class="col-actions">
+          <div class="actions">
+            <a class="icon-btn" href="/admin/events/{{ e.id }}/edit" data-tip="Редактировать" aria-label="Редактировать"><svg class="ic"><use href="#i-edit"/></svg></a>
+            <form method="post" action="/admin/events/{{ e.id }}/toggle">
+              <button class="icon-btn" type="submit" data-tip="{{ 'Скрыть из бота' if e.is_active else 'Показать в боте' }}" aria-label="{{ 'Скрыть' if e.is_active else 'Показать' }}">
+                <svg class="ic"><use href="#{{ 'i-eye-off' if e.is_active else 'i-eye' }}"/></svg>
+              </button>
+            </form>
+            <form method="post" action="/admin/events/{{ e.id }}/delete" data-confirm="«{{ e.title }}» будет удалено безвозвратно. Пользователи бота его больше не увидят.">
+              <button class="icon-btn danger" type="submit" data-tip="Удалить" aria-label="Удалить"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  {% if pages > 1 %}
+  {% set qs = '&q=' ~ (q|urlencode) ~ '&category=' ~ (category|urlencode) %}
+  <nav class="pagination" aria-label="Страницы">
+    {% if page > 1 %}<a class="pg" href="/admin?page={{ page-1 }}{{ qs }}" aria-label="Назад"><svg class="ic"><use href="#i-chevron-left"/></svg></a>
+    {% else %}<span class="pg disabled"><svg class="ic"><use href="#i-chevron-left"/></svg></span>{% endif %}
+    {% for p in range(1, pages + 1) %}
+      {% if p == 1 or p == pages or (p - page)|abs <= 1 %}
+        {% if p == page %}<span class="pg current" aria-current="page">{{ p }}</span>
+        {% else %}<a class="pg" href="/admin?page={{ p }}{{ qs }}">{{ p }}</a>{% endif %}
+      {% elif (p - page)|abs == 2 %}<span class="pg gap">…</span>{% endif %}
     {% endfor %}
-  </select>
-  <button class="btn" type="submit">Найти</button>
-  {% if q or category %}<a class="btn ghost" href="/admin">Сбросить</a>{% endif %}
-</form>
-
-{% if not events %}
-<p class="muted">Событий не найдено.</p>
-{% else %}
-<div class="table-wrap">
-<table>
-  <thead>
-    <tr>
-      <th>Начало (МСК)</th><th>Название</th><th>Вид спорта</th><th>Место</th><th>Статус</th><th></th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for e in events %}
-    <tr class="{{ '' if e.is_active else 'row-hidden' }}">
-      <td class="nowrap">{{ fmt_msk(e.starts_at) }}</td>
-      <td><a href="/admin/events/{{ e.id }}/edit">{{ e.title }}</a></td>
-      <td>{{ e.category or "—" }}</td>
-      <td>{{ e.location or "—" }}</td>
-      <td>
-        {% if e.is_active %}<span class="badge ok">в боте</span>
-        {% else %}<span class="badge muted-badge">скрыто</span>{% endif %}
-      </td>
-      <td class="actions nowrap">
-        <a class="btn small" href="/admin/events/{{ e.id }}/edit">Править</a>
-        <form method="post" action="/admin/events/{{ e.id }}/toggle" class="inline">
-          <button class="btn small" type="submit">{{ "Скрыть" if e.is_active else "Показать" }}</button>
-        </form>
-        <form method="post" action="/admin/events/{{ e.id }}/delete" class="inline"
-              onsubmit="return confirm('Удалить «{{ e.title|e }}» безвозвратно?');">
-          <button class="btn small danger" type="submit">Удалить</button>
-        </form>
-      </td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-</div>
-
-{% if pages > 1 %}
-<nav class="pagination">
-  {% if page > 1 %}<a class="btn small" href="/admin?page={{ page-1 }}&q={{ q }}&category={{ category }}">←</a>{% endif %}
-  <span>стр. {{ page }} / {{ pages }}</span>
-  {% if page < pages %}<a class="btn small" href="/admin?page={{ page+1 }}&q={{ q }}&category={{ category }}">→</a>{% endif %}
-</nav>
-{% endif %}
-{% endif %}
+    {% if page < pages %}<a class="pg" href="/admin?page={{ page+1 }}{{ qs }}" aria-label="Вперёд"><svg class="ic"><use href="#i-chevron-right"/></svg></a>
+    {% else %}<span class="pg disabled"><svg class="ic"><use href="#i-chevron-right"/></svg></span>{% endif %}
+    <span class="pg-info">стр. {{ page }} из {{ pages }}</span>
+  </nav>
+  {% endif %}
+  {% endif %}
+</section>
 {% endblock %}

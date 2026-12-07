@@ -1,16 +1,43 @@
 {% extends "base.html" %}
-{% block title %}Вход — Админка{% endblock %}
+{% block title %}Вход — Афиша Балашихи{% endblock %}
+{% block body_class %}page-login{% endblock %}
 {% block content %}
-<div class="card login-card">
-  <h1>Вход в админку</h1>
-  <form method="post" action="/admin/login">
-    <label>Логин
-      <input type="text" name="username" required autofocus>
-    </label>
-    <label>Пароль
-      <input type="password" name="password" required>
-    </label>
-    <button type="submit" class="btn primary">Войти</button>
-  </form>
+<div class="login-scene">
+  <svg class="login-field" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <g fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="3">
+      <rect x="80" y="80" width="1040" height="640" rx="24"/>
+      <path d="M600 80v640"/>
+      <circle cx="600" cy="400" r="110"/>
+      <rect x="80" y="250" width="150" height="300"/>
+      <rect x="970" y="250" width="150" height="300"/>
+      <rect x="80" y="330" width="56" height="140"/>
+      <rect x="1064" y="330" width="56" height="140"/>
+    </g>
+    <circle cx="600" cy="400" r="6" fill="#fff" fill-opacity=".3"/>
+  </svg>
+
+  <section class="login-card" aria-labelledby="login-h">
+    <svg class="login-emblem"><use href="#emblem"/></svg>
+    <h1 id="login-h">Вход в админку</h1>
+    <p class="login-sub">Афиша спортивных событий Балашихи. Здесь редактируются события, которые видят жители в боте.</p>
+
+    <form method="post" action="/admin/login" class="stack" novalidate data-validate>
+      <div class="field">
+        <label for="f-username">Логин</label>
+        <input id="f-username" type="text" name="username" required autofocus autocomplete="username" placeholder="Например, admin">
+        <span class="field-error">Введите логин</span>
+      </div>
+      <div class="field">
+        <label for="f-password">Пароль</label>
+        <div class="pw-wrap">
+          <input id="f-password" type="password" name="password" required autocomplete="current-password" placeholder="Ваш пароль">
+          <button type="button" class="pw-toggle" data-pw-toggle aria-label="Показать пароль" data-tip="Показать пароль"><svg class="ic"><use href="#i-eye"/></svg></button>
+        </div>
+        <span class="field-error">Введите пароль</span>
+      </div>
+      <button type="submit" class="btn primary lg block">Войти</button>
+    </form>
+  </section>
+  <p class="login-foot">ГО Балашиха · спортивная афиша</p>
 </div>
 {% endblock %}

@@ -1,96 +1,205 @@
 {% extends "base.html" %}
-{% block title %}{{ "Новое событие" if not event else "Редактирование" }} — Админка{% endblock %}
+{% block title %}{{ "Новое событие" if not event else "Редактирование" }} — Афиша Балашихи{% endblock %}
 {% block content %}
-<div class="page-head">
-  <h1>{{ "Новое событие" if not event else "Правка события" }}</h1>
-  <a class="btn ghost" href="/admin">← к списку</a>
-</div>
+<header class="page-head">
+  <div>
+    <a class="back" href="/admin"><svg class="ic"><use href="#i-arrow-left"/></svg>к списку</a>
+    <h1>{{ "Новое событие" if not event else "Правка события" }}</h1>
+    {% if event %}
+    <p class="page-sub">
+      {% if data.is_active %}<span class="status on"><i></i>в боте</span>{% else %}<span class="status off"><i></i>скрыто</span>{% endif %}
+      <span class="src">Источник: {{ "Google-таблица" if event.source == "google_sheets" else ("админка" if event.source == "admin" else event.source) }}</span>
+    </p>
+    {% else %}
+    <p class="page-sub">Заполните обязательные поля, отмеченные звёздочкой. Остальное можно добавить позже.</p>
+    {% endif %}
+  </div>
+</header>
 
 {% if errors %}
-<div class="flash flash-error">
-  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+<div class="alert alert-error" role="alert">
+  <span class="alert-ic"><svg class="ic"><use href="#i-alert"/></svg></span>
+  <div>
+    <strong>Проверьте форму</strong>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
 </div>
 {% endif %}
 
-<div class="cols">
-<form method="post" class="card form" action="{{ '/admin/events/new' if not event else '/admin/events/' ~ event.id ~ '/edit' }}">
-  <label>Название *
-    <input type="text" name="title" value="{{ data.title }}" required>
-  </label>
-  <div class="row">
-    <label>Вид спорта
-      <input type="text" name="category" value="{{ data.category }}">
-    </label>
-    <label>Район / мкр
-      <input type="text" name="district" value="{{ data.district }}">
-    </label>
-  </div>
-  <div class="row">
-    <label>Начало (МСК) *
-      <input type="datetime-local" name="starts_at" value="{{ data.starts_at }}" required>
-    </label>
-    <label>Окончание (МСК)
-      <input type="datetime-local" name="ends_at" value="{{ data.ends_at }}">
-    </label>
-  </div>
-  <label>Место
-    <input type="text" name="location" value="{{ data.location }}">
-  </label>
-  <label>Описание
-    <textarea name="description" rows="4">{{ data.description }}</textarea>
-  </label>
-  <div class="row">
-    <label>Для кого
-      <input type="text" name="audience" value="{{ data.audience }}">
-    </label>
-    <div class="row tight">
-      <label>Возраст от
-        <input type="number" name="age_from" min="0" max="120" value="{{ data.age_from }}">
-      </label>
-      <label>до
-        <input type="number" name="age_to" min="0" max="120" value="{{ data.age_to }}">
-      </label>
+{% if event and event.source == "google_sheets" %}
+<div class="alert alert-info">
+  <span class="alert-ic"><svg class="ic"><use href="#i-info"/></svg></span>
+  <div>Событие пришло из Google-таблицы. Если автоимпорт включён, следующая синхронизация может перезаписать ручные правки данными из таблицы.</div>
+</div>
+{% endif %}
+
+<div class="form-layout">
+<form method="post" class="event-form" novalidate data-validate data-preview-source
+      action="{{ '/admin/events/new' if not event else '/admin/events/' ~ event.id ~ '/edit' }}">
+
+  <section class="fsec">
+    <header class="fsec-head">
+      <span class="fsec-ic tone-green"><svg class="ic"><use href="#i-ticket"/></svg></span>
+      <div><h2>Основное</h2><p>Как событие будет называться и к какому виду спорта относится</p></div>
+    </header>
+    <div class="grid">
+      <div class="field span-2">
+        <label for="f-title">Название <b class="req">*</b></label>
+        <input id="f-title" type="text" name="title" value="{{ data.title }}" required maxlength="300"
+               placeholder="Например: Зимний забег «Новогодний старт»">
+        <span class="field-error">Укажите название события</span>
+      </div>
+      <div class="field">
+        <label for="f-category">Вид спорта</label>
+        <input id="f-category" type="text" name="category" value="{{ data.category }}" list="sport-list" placeholder="футбол, бег, самбо…">
+        <span class="hint">По нему жители фильтруют афишу в боте и подписываются на новости</span>
+        <datalist id="sport-list">
+          {% for s in ["футбол", "мини-футбол", "хоккей", "бег", "лыжи", "плавание", "самбо", "бокс", "волейбол", "баскетбол", "шахматы", "теннис", "фигурное катание", "скандинавская ходьба"] %}<option value="{{ s }}">{% endfor %}
+        </datalist>
+      </div>
+      <div class="field">
+        <label for="f-district">Район / мкр</label>
+        <input id="f-district" type="text" name="district" value="{{ data.district }}" placeholder="Центр, мкр. Дзержинского…">
+      </div>
+      <div class="field span-2">
+        <label for="f-description">Описание</label>
+        <textarea id="f-description" name="description" rows="5" placeholder="Что будет происходить, программа, что взять с собой">{{ data.description }}</textarea>
+        <span class="hint">Пара абзацев простым языком. Длинный текст бот обрежет</span>
+      </div>
     </div>
-  </div>
-  <div class="row">
-    <label>Участие (формат)
-      <input type="text" name="participation" value="{{ data.participation }}">
+  </section>
+
+  <section class="fsec">
+    <header class="fsec-head">
+      <span class="fsec-ic tone-blue"><svg class="ic"><use href="#i-clock"/></svg></span>
+      <div><h2>Время и место</h2><p>Всё время указывается по Москве</p></div>
+    </header>
+    <div class="grid">
+      <div class="field">
+        <label for="f-starts">Начало (МСК) <b class="req">*</b></label>
+        <input id="f-starts" type="datetime-local" name="starts_at" value="{{ data.starts_at }}" required>
+        <span class="field-error">Укажите дату и время начала</span>
+      </div>
+      <div class="field">
+        <label for="f-ends">Окончание (МСК)</label>
+        <input id="f-ends" type="datetime-local" name="ends_at" value="{{ data.ends_at }}">
+        <span class="hint">Необязательно. Не раньше начала</span>
+        <span class="field-error">Окончание не может быть раньше начала</span>
+      </div>
+      <div class="field span-2">
+        <label for="f-location">Место</label>
+        <input id="f-location" type="text" name="location" value="{{ data.location }}" placeholder="Стадион, адрес">
+        <span class="hint">Пишите с адресом: «ФЦ «Метеор», ул. Победы, вл. 1»</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="fsec">
+    <header class="fsec-head">
+      <span class="fsec-ic tone-orange"><svg class="ic"><use href="#i-users"/></svg></span>
+      <div><h2>Для кого и стоимость</h2><p>Помогает жителям понять, подходит ли им событие</p></div>
+    </header>
+    <div class="grid">
+      <div class="field">
+        <label for="f-audience">Для кого</label>
+        <input id="f-audience" type="text" name="audience" value="{{ data.audience }}" placeholder="дети, взрослые, все желающие">
+      </div>
+      <div class="field">
+        <label>Возраст, лет</label>
+        <div class="range">
+          <input type="number" name="age_from" min="0" max="120" value="{{ data.age_from }}" placeholder="от" aria-label="Возраст от">
+          <span class="range-sep">—</span>
+          <input type="number" name="age_to" min="0" max="120" value="{{ data.age_to }}" placeholder="до" aria-label="Возраст до">
+        </div>
+        <span class="field-error">Возраст от 0 до 120</span>
+      </div>
+      <div class="field">
+        <label for="f-participation">Участие (формат)</label>
+        <input id="f-participation" type="text" name="participation" value="{{ data.participation }}" placeholder="зритель, участник, команда">
+      </div>
+      <div class="field" data-price-field>
+        <label for="f-price">Цена</label>
+        <input id="f-price" type="text" name="price" value="{{ data.price }}" placeholder="500 ₽">
+        <span class="hint">Если событие бесплатное, бот покажет «Бесплатно» вместо цены</span>
+      </div>
+      <div class="field span-2">
+        <label class="switch">
+          <input type="checkbox" name="is_free" {% if data.is_free %}checked{% endif %}>
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          <span class="switch-text"><strong>Бесплатно</strong><small>Вход и участие без оплаты</small></span>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <section class="fsec">
+    <header class="fsec-head">
+      <span class="fsec-ic tone-violet"><svg class="ic"><use href="#i-phone"/></svg></span>
+      <div><h2>Контакты и регистрация</h2><p>Куда обращаться и где записаться</p></div>
+    </header>
+    <div class="grid">
+      <div class="field span-2">
+        <label for="f-registration">Регистрация (ссылка)</label>
+        <input id="f-registration" type="text" name="registration" value="{{ data.registration }}" placeholder="https://…">
+        <span class="hint">Ссылка на форму записи. Если её нет, бот покажет ссылку на событие</span>
+      </div>
+      <div class="field span-2">
+        <label for="f-url">Ссылка на событие</label>
+        <input id="f-url" type="text" name="url" value="{{ data.url }}" placeholder="https://…">
+      </div>
+      <div class="field">
+        <label for="f-organizer">Организатор</label>
+        <input id="f-organizer" type="text" name="organizer" value="{{ data.organizer }}" placeholder="Спортивная школа, клуб">
+      </div>
+      <div class="field">
+        <label for="f-contact">Контакт</label>
+        <input id="f-contact" type="text" name="contact" value="{{ data.contact }}" placeholder="+7 495 000-00-00">
+      </div>
+    </div>
+  </section>
+
+  <div class="form-bar">
+    <label class="switch switch-pub">
+      <input type="checkbox" name="is_active" {% if data.is_active %}checked{% endif %}>
+      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+      <span class="switch-text"><strong>Опубликовано (показывать в боте)</strong><small data-on="Жители увидят событие в афише" data-off="Событие скрыто, его видно только здесь"></small></span>
     </label>
-    <label>Цена
-      <input type="text" name="price" value="{{ data.price }}">
-    </label>
-  </div>
-  <label>Регистрация (ссылка)
-    <input type="text" name="registration" value="{{ data.registration }}">
-  </label>
-  <label>Ссылка на событие
-    <input type="text" name="url" value="{{ data.url }}">
-  </label>
-  <div class="row">
-    <label>Организатор
-      <input type="text" name="organizer" value="{{ data.organizer }}">
-    </label>
-    <label>Контакт
-      <input type="text" name="contact" value="{{ data.contact }}">
-    </label>
-  </div>
-  <div class="checks">
-    <label class="check"><input type="checkbox" name="is_free" {% if data.is_free %}checked{% endif %}> Бесплатно</label>
-    <label class="check"><input type="checkbox" name="is_active" {% if data.is_active %}checked{% endif %}> Опубликовано (показывать в боте)</label>
-  </div>
-  <div class="form-actions">
-    <button type="submit" class="btn primary">Сохранить</button>
-    {% if event %}
-    <a class="btn ghost" href="/admin">Отмена</a>
-    {% endif %}
+    <div class="form-actions">
+      <a class="btn ghost" href="/admin">Отмена</a>
+      <button type="submit" class="btn primary lg"><svg class="ic"><use href="#i-check"/></svg>Сохранить</button>
+    </div>
   </div>
 </form>
 
-{% if preview %}
-<aside class="card preview">
-  <h2>Как в боте</h2>
-  <pre class="bot-card">{{ preview }}</pre>
+<aside class="preview" aria-label="Предпросмотр в боте">
+  <div class="phone">
+    <div class="phone-notch"></div>
+    <div class="chat-head">
+      <svg class="chat-ava"><use href="#emblem"/></svg>
+      <div><strong>Афиша Балашихи</strong><small>бот</small></div>
+    </div>
+    <div class="chat">
+      <div class="bubble">
+        {% if preview %}
+        <pre class="bot-card" data-preview-text>{{ preview }}</pre>
+        {% else %}
+        <pre class="bot-card" data-preview-text>🎫 Название события
+
+🕐 дата и время</pre>
+        {% endif %}
+        <span class="bubble-time">сейчас</span>
+      </div>
+      <div class="kb">
+        {% if preview_buttons %}
+          {% for row in preview_buttons %}<div class="kb-row">{% for b in row %}<span class="kb-btn">{{ b }}</span>{% endfor %}</div>{% endfor %}
+        {% else %}
+          <div class="kb-row"><span class="kb-btn">⭐ В избранное</span><span class="kb-btn">⏰ Напомнить</span></div>
+          <div class="kb-row"><span class="kb-btn">◀️ К списку</span><span class="kb-btn">🏠 Меню</span></div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <p class="preview-note"><svg class="ic"><use href="#i-info"/></svg><span>Как в боте. Карточка обновляется по мере ввода; точный вид появится после сохранения.</span></p>
 </aside>
-{% endif %}
 </div>
 {% endblock %}

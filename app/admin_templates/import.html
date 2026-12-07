@@ -1,41 +1,96 @@
 {% extends "base.html" %}
-{% block title %}Импорт — Админка{% endblock %}
+{% block title %}Импорт — Афиша Балашихи{% endblock %}
 {% block content %}
-<div class="page-head"><h1>Импорт из Google Sheets</h1></div>
+<header class="page-head">
+  <div>
+    <h1>Импорт из Google Sheets</h1>
+    <p class="page-sub">События подтягиваются из общей таблицы спорткомитета. В бот попадают только строки со статусом «Опубликовано».</p>
+  </div>
+</header>
 
-<div class="card">
-  <p>
-    Автоимпорт (воркер опрашивает таблицу раз в минуту):
-    {% if enabled %}<span class="badge ok">включён</span>
-    {% else %}<span class="badge muted-badge">выключен</span>{% endif %}
-  </p>
-  <form method="post" action="/admin/import/toggle" class="inline">
-    <button class="btn" type="submit">{{ "Выключить" if enabled else "Включить" }}</button>
+<section class="autoimport {{ 'is-on' if enabled else 'is-off' }}">
+  <div class="ai-icon"><svg class="ic"><use href="#i-sheet"/></svg></div>
+  <div class="ai-text">
+    <h2>Автоимпорт {% if enabled %}<span class="status on"><i></i>включён</span>{% else %}<span class="status off"><i></i>выключен</span>{% endif %}</h2>
+    <p>Воркер проверяет таблицу раз в минуту: новые строки добавляются, изменённые обновляются.
+      {% if not enabled %}Сейчас таблица не читается, события можно править только вручную.{% endif %}</p>
+  </div>
+  <form method="post" action="/admin/import/toggle" class="ai-form">
+    <button class="big-switch" type="submit" role="switch" aria-checked="{{ 'true' if enabled else 'false' }}"
+            aria-label="{{ 'Выключить' if enabled else 'Включить' }} автоимпорт">
+      <span class="bs-track"><span class="bs-thumb"></span></span>
+      <span class="bs-label">{{ "Выключить" if enabled else "Включить" }}</span>
+    </button>
   </form>
-  {% if not source_url_configured %}
-  <p class="muted">GOOGLE_SHEETS_CSV_URL не задан — импорту неоткуда читать.</p>
-  {% endif %}
-</div>
+</section>
 
-<div class="card">
-  <h2>Последний импорт</h2>
+{% if not source_url_configured %}
+<div class="alert alert-warn">
+  <span class="alert-ic"><svg class="ic"><use href="#i-alert"/></svg></span>
+  <div><strong>Таблица не подключена.</strong> GOOGLE_SHEETS_CSV_URL не задан — импорту неоткуда читать. Обратитесь к администратору сервера.</div>
+</div>
+{% endif %}
+
+<section class="panel">
+  <header class="panel-head">
+    <h2>Последний импорт</h2>
+    {% if last %}<span class="muted"><svg class="ic"><use href="#i-clock"/></svg>{{ last.finished_at_msk or "—" }} МСК</span>{% endif %}
+  </header>
+
   {% if last %}
-  <dl class="kv">
-    <dt>Время (МСК)</dt><dd>{{ last.finished_at_msk or "—" }}</dd>
-    <dt>Создано</dt><dd>{{ last.created }}</dd>
-    <dt>Обновлено</dt><dd>{{ last.updated }}</dd>
-    <dt>Строк с ошибками/пропусков</dt><dd>{{ last.issues }}</dd>
-  </dl>
+  <div class="kpis">
+    <div class="kpi tone-green">
+      <span class="kpi-num">{{ last.created }}</span>
+      <span class="kpi-label">Создано</span>
+      <span class="kpi-hint">новых событий</span>
+    </div>
+    <div class="kpi tone-blue">
+      <span class="kpi-num">{{ last.updated }}</span>
+      <span class="kpi-label">Обновлено</span>
+      <span class="kpi-hint">уже были в афише</span>
+    </div>
+    <div class="kpi tone-slate">
+      <span class="kpi-num">{{ breakdown.skipped }}</span>
+      <span class="kpi-label">Пропущено</span>
+      <span class="kpi-hint">черновики и пустой статус</span>
+    </div>
+    <div class="kpi {{ 'tone-red' if breakdown.problem_count else 'tone-green' }}">
+      <span class="kpi-num">{{ breakdown.problem_count }}</span>
+      <span class="kpi-label">Замечаний</span>
+      <span class="kpi-hint">{{ 'нужно поправить в таблице' if breakdown.problem_count else 'всё чисто' }}</span>
+    </div>
+  </div>
+  <p class="kpi-total muted">Строк с ошибками/пропусков всего: {{ last.issues }}{% if breakdown.not_shown %} (показаны первые {{ last.issues - breakdown.not_shown }}){% endif %}</p>
+
+  {% if breakdown.problems %}
+  <h3 class="sub-h">Что поправить в таблице</h3>
+  <ul class="issue-list">
+    {% for p in breakdown.problems %}
+    <li>
+      <span class="issue-row">{% if p.row %}строка {{ p.row }}{% else %}таблица{% endif %}</span>
+      <span class="issue-body"><strong>{{ p.label }}</strong><small>{{ p.message }}</small></span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
   {% if last.issue_messages %}
-  <details>
-    <summary>Детали ({{ last.issue_messages|length }})</summary>
+  <details class="raw">
+    <summary>Технический журнал ({{ last.issue_messages|length }})</summary>
     <ul class="issues">
       {% for m in last.issue_messages[:50] %}<li>{{ m }}</li>{% endfor %}
     </ul>
   </details>
   {% endif %}
   {% else %}
-  <p class="muted">Импорт ещё не запускался (или статистика не записана).</p>
+  <div class="empty small">
+    <svg class="empty-art" viewBox="0 0 160 110" aria-hidden="true">
+      <rect x="30" y="12" width="100" height="88" rx="12" fill="#e8f3ee"/>
+      <path d="M46 38h68M46 56h68M46 74h44M80 38v52" stroke="#9ccbb7" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+    <h2>Импорт ещё не запускался</h2>
+    <p>Импорт ещё не запускался (или статистика не записана). Включите автоимпорт, и через минуту здесь появится сводка.</p>
+  </div>
   {% endif %}
-</div>
+</section>
 {% endblock %}

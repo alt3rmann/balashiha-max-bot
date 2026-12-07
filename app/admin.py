@@ -6,8 +6,10 @@ ADMIN_USERNAME/ADMIN_PASSWORD env. When unset the whole /admin returns 503.
 """
 import json
 import logging
+import re
 import secrets
 import uuid
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -31,6 +33,91 @@ PAGE_SIZE = 20
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "admin_templates"))
 
 router = APIRouter(prefix="/admin")
+
+
+# ---------------- presentation helpers (templates only) ----------------
+
+_MONTHS_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+_WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+
+def date_parts(dt: datetime | None) -> dict | None:
+    """Split a datetime into pieces for the date tile in the events list."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local = dt.astimezone(MSK)
+    return {
+        "day": local.day,
+        "month": _MONTHS_SHORT[local.month - 1],
+        "weekday": _WEEKDAYS[local.weekday()],
+        "year": local.year,
+        "time": local.strftime("%H:%M"),
+        "past": dt < datetime.now(timezone.utc),
+    }
+
+
+def sport_hue(name: str | None) -> int:
+    """Stable hue (0-359) per sport so the same sport keeps its colour."""
+    if not name:
+        return 210
+    return zlib.crc32(name.strip().lower().encode("utf-8")) % 360
+
+
+templates.env.globals.update(date_parts=date_parts, sport_hue=sport_hue)
+
+_ISSUE_RE = re.compile(r"^row (-?\d+) \[([a-z_]+)\] (.*)$", re.S)
+ISSUE_LABELS = {
+    "skipped_status": "Строка не опубликована в таблице",
+    "missing_field": "Не заполнено обязательное поле",
+    "invalid_date": "Не удалось распознать дату",
+    "invalid_time": "Не удалось распознать время",
+    "invalid_range": "Окончание раньше начала",
+    "category_is_datetime": "В колонке вида спорта стоит дата",
+    "validation_error": "Ошибка в данных строки",
+    "unexpected_error": "Непредвиденная ошибка",
+    "fetch_error": "Таблица недоступна",
+    "parse_error": "Не удалось прочитать таблицу",
+}
+
+
+def _import_breakdown(last: dict | None) -> dict | None:
+    """Split stored issue messages into 'skipped drafts' and real problems."""
+    if not last:
+        return None
+    rows: list[dict] = []
+    for raw in last.get("issue_messages") or []:
+        m = _ISSUE_RE.match(str(raw))
+        if m:
+            row, code, msg = int(m.group(1)), m.group(2), m.group(3)
+        else:
+            row, code, msg = None, "", str(raw)
+        rows.append({
+            "row": row if row is None or row < 0 else row + 2,  # sheet line (header = 1)
+            "code": code,
+            "label": ISSUE_LABELS.get(code, "Замечание"),
+            "message": msg,
+            "skipped": code == "skipped_status",
+        })
+    skipped = sum(1 for r in rows if r["skipped"])
+    problems = [r for r in rows if not r["skipped"]]
+    total = int(last.get("issues") or 0)
+    return {
+        "skipped": skipped,
+        "problems": problems,
+        "problem_count": len(problems),
+        "not_shown": max(0, total - len(rows)),
+    }
+
+
+def _preview_buttons(ev: Event) -> list[list[str]]:
+    """Inline keyboard of the bot card as rows of button captions."""
+    _, kb = event_card(ev)
+    try:
+        return [[b.get("text", "") for b in row] for row in kb[0]["payload"]["buttons"]]
+    except (IndexError, KeyError, TypeError):
+        return []
 
 
 def admin_configured() -> bool:
@@ -239,12 +326,21 @@ async def events_index(
         needle = q.strip().lower()
         rows = [e for e in rows if needle in (e.title or "").lower()]
     total = len(rows)
+    now = datetime.now(timezone.utc)
+    stats = {
+        "active": sum(1 for e in rows if e.is_active),
+        "hidden": sum(1 for e in rows if not e.is_active),
+        "upcoming": sum(
+            1 for e in rows
+            if e.starts_at and (e.starts_at if e.starts_at.tzinfo else e.starts_at.replace(tzinfo=timezone.utc)) >= now
+        ),
+    }
     events = rows[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     categories = await _list_categories_all(session)
     return templates.TemplateResponse(request, "events_list.html", _ctx(
         request, events=events, q=q, category=category, categories=categories,
-        page=page, pages=pages, total=total, fmt_msk=fmt_msk,
+        page=page, pages=pages, total=total, fmt_msk=fmt_msk, stats=stats,
     ))
 
 
@@ -295,6 +391,7 @@ async def event_edit(request: Request, event_id: str, session: AsyncSession = De
     preview = event_card(ev)[0]
     return templates.TemplateResponse(request, "event_form.html", _ctx(
         request, event=ev, data=_event_form_data(ev), errors=[], preview=preview,
+        preview_buttons=_preview_buttons(ev),
     ))
 
 
@@ -310,6 +407,7 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
         data["is_active"] = form.get("is_active") == "on"
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
+            preview_buttons=_preview_buttons(ev),
         ), status_code=422)
     for k, v in fields.items():
         setattr(ev, k, v)
@@ -348,7 +446,7 @@ async def import_page(request: Request, session: AsyncSession = Depends(get_sess
     enabled = await is_import_enabled(session)
     last = await get_import_last(session)
     return templates.TemplateResponse(request, "import.html", _ctx(
-        request, enabled=enabled, last=last,
+        request, enabled=enabled, last=last, breakdown=_import_breakdown(last),
         source_url_configured=bool(settings.google_sheets_csv_url),
     ))
 
