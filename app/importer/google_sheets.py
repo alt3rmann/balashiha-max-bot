@@ -290,6 +290,11 @@ class GoogleSheetsImporter(Importer):
                 )
             )
             category = None
+        elif category:
+            # Normalize spelling ('Бег' -> 'бег') so bot filters match
+            # categories created from the admin UI.
+            from ..services.sports import normalize_category
+            category = normalize_category(category)
 
         # "Возраст от"/"Возраст до" pair is combined into a single age range.
         age = get("age")

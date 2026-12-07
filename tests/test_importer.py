@@ -41,7 +41,7 @@ def test_normalize_full_real_row():
     assert issues == []
     assert ev.external_id == "evt-42"
     assert ev.title == "Открытая тренировка по лёгкой атлетике"
-    assert ev.category == "Лёгкая атлетика"
+    assert ev.category == "лёгкая атлетика"  # normalized for consistent bot filters
     assert ev.starts_at == datetime(2026, 6, 15, 10, 0)
     assert ev.ends_at == datetime(2026, 6, 15, 12, 0)
     assert ev.location == "Стадион «Труд», г. Балашиха, ул. Спортивная, 1"

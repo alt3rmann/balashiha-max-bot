@@ -450,6 +450,7 @@ a.pg:hover { border-color: var(--green-500); color: var(--green-700); }
 .field > label:not(.switch) { font-size: 14px; font-weight: 600; color: var(--ink-700); }
 .req { color: var(--orange-600); font-weight: 700; }
 .hint { font-size: 12.5px; color: var(--ink-500); line-height: 1.4; }
+.hint-new { color: var(--green-700, #166534); font-weight: 550; }
 .field-error {
   display: none; align-items: center; gap: 6px;
   font-size: 12.5px; font-weight: 550; color: var(--red-600);

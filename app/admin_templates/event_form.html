@@ -51,15 +51,20 @@
       </div>
       <div class="field">
         <label for="f-category">Вид спорта</label>
-        <input id="f-category" type="text" name="category" value="{{ data.category }}" list="sport-list" placeholder="футбол, бег, самбо…">
-        <span class="hint">По нему жители фильтруют афишу в боте и подписываются на новости</span>
+        <input id="f-category" type="text" name="category" value="{{ data.category }}" list="sport-list"
+               placeholder="начните вводить: футбол, бег, самбо…" autocomplete="off" maxlength="100"
+               data-sport-input data-known="{{ (sports or []) | join('|') | lower }}">
+        <span class="hint" data-sport-hint>По нему жители фильтруют афишу в боте и подписываются на новости. Нужного нет в списке — просто впишите, он добавится в справочник</span>
         <datalist id="sport-list">
-          {% for s in ["футбол", "мини-футбол", "хоккей", "бег", "лыжи", "плавание", "самбо", "бокс", "волейбол", "баскетбол", "шахматы", "теннис", "фигурное катание", "скандинавская ходьба"] %}<option value="{{ s }}">{% endfor %}
+          {% for s in (sports or []) %}<option value="{{ s }}">{% endfor %}
         </datalist>
       </div>
       <div class="field">
         <label for="f-district">Район / мкр</label>
-        <input id="f-district" type="text" name="district" value="{{ data.district }}" placeholder="Центр, мкр. Дзержинского…">
+        <input id="f-district" type="text" name="district" value="{{ data.district }}" list="district-list" placeholder="Центр, мкр. Дзержинского…" maxlength="255">
+        <datalist id="district-list">
+          {% for s in ["Центр", "Железнодорожный", "мкр. Дзержинского", "мкр. Сакраменто", "мкр. Ольгино", "мкр. Кучино", "мкр. Южный", "мкр. Заря", "мкр. Гагарина", "мкр. 22 микрорайон", "мкр. Салтыковка", "Авиакор", "Новое Павлиново", "Никольско-Архангельский", "Пехра-Покровское", "Полтево", "Иванисово"] %}<option value="{{ s }}">{% endfor %}
+        </datalist>
       </div>
       <div class="field span-2">
         <label for="f-description">Описание</label>
@@ -102,25 +107,31 @@
     <div class="grid">
       <div class="field">
         <label for="f-audience">Для кого</label>
-        <input id="f-audience" type="text" name="audience" value="{{ data.audience }}" placeholder="дети, взрослые, все желающие">
+        <input id="f-audience" type="text" name="audience" value="{{ data.audience }}" list="audience-list" placeholder="дети, взрослые, все желающие" maxlength="255">
+        <datalist id="audience-list">
+          {% for s in ["все желающие", "дети", "взрослые", "дети и взрослые", "семьи с детьми", "подростки", "люди с ОВЗ", "55+ (Активное долголетие)", "ветераны СВО"] %}<option value="{{ s }}">{% endfor %}
+        </datalist>
       </div>
       <div class="field">
         <label>Возраст, лет</label>
         <div class="range">
-          <input type="number" name="age_from" min="0" max="120" value="{{ data.age_from }}" placeholder="от" aria-label="Возраст от">
+          <input type="number" name="age_from" min="0" max="120" step="1" inputmode="numeric" value="{{ data.age_from }}" placeholder="от" aria-label="Возраст от">
           <span class="range-sep">—</span>
-          <input type="number" name="age_to" min="0" max="120" value="{{ data.age_to }}" placeholder="до" aria-label="Возраст до">
+          <input type="number" name="age_to" min="0" max="120" step="1" inputmode="numeric" value="{{ data.age_to }}" placeholder="до" aria-label="Возраст до">
         </div>
         <span class="field-error">Возраст от 0 до 120</span>
       </div>
       <div class="field">
         <label for="f-participation">Участие (формат)</label>
-        <input id="f-participation" type="text" name="participation" value="{{ data.participation }}" placeholder="зритель, участник, команда">
+        <input id="f-participation" type="text" name="participation" value="{{ data.participation }}" list="participation-list" placeholder="зритель, участник, команда" maxlength="255">
+        <datalist id="participation-list">
+          {% for s in ["участник", "зритель", "команда", "участник и зритель", "по заявке организации"] %}<option value="{{ s }}">{% endfor %}
+        </datalist>
       </div>
       <div class="field" data-price-field>
-        <label for="f-price">Цена</label>
-        <input id="f-price" type="text" name="price" value="{{ data.price }}" placeholder="500 ₽">
-        <span class="hint">Если событие бесплатное, бот покажет «Бесплатно» вместо цены</span>
+        <label for="f-price">Цена, ₽</label>
+        <input id="f-price" type="text" name="price" value="{{ data.price }}" placeholder="500" inputmode="numeric" maxlength="255">
+        <span class="hint">Число или «от 300». Если событие бесплатное, бот покажет «Бесплатно» вместо цены</span>
       </div>
       <div class="field span-2">
         <label class="switch">
@@ -140,20 +151,23 @@
     <div class="grid">
       <div class="field span-2">
         <label for="f-registration">Регистрация (ссылка)</label>
-        <input id="f-registration" type="text" name="registration" value="{{ data.registration }}" placeholder="https://…">
+        <input id="f-registration" type="url" name="registration" value="{{ data.registration }}" placeholder="https://…" maxlength="1000">
         <span class="hint">Ссылка на форму записи. Если её нет, бот покажет ссылку на событие</span>
+        <span class="field-error">Нужна ссылка вида https://…</span>
       </div>
       <div class="field span-2">
         <label for="f-url">Ссылка на событие</label>
-        <input id="f-url" type="text" name="url" value="{{ data.url }}" placeholder="https://…">
+        <input id="f-url" type="url" name="url" value="{{ data.url }}" placeholder="https://…" maxlength="1000">
+        <span class="field-error">Нужна ссылка вида https://…</span>
       </div>
       <div class="field">
         <label for="f-organizer">Организатор</label>
-        <input id="f-organizer" type="text" name="organizer" value="{{ data.organizer }}" placeholder="Спортивная школа, клуб">
+        <input id="f-organizer" type="text" name="organizer" value="{{ data.organizer }}" placeholder="Спортивная школа, клуб" maxlength="500">
       </div>
       <div class="field">
         <label for="f-contact">Контакт</label>
-        <input id="f-contact" type="text" name="contact" value="{{ data.contact }}" placeholder="+7 495 000-00-00">
+        <input id="f-contact" type="tel" name="contact" value="{{ data.contact }}" placeholder="+7 495 000-00-00" maxlength="500">
+        <span class="hint">Телефон с кодом города/страны, можно с именем ответственного</span>
       </div>
     </div>
   </section>

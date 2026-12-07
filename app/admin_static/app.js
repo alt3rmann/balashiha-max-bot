@@ -99,6 +99,38 @@
     });
   });
 
+  /* ---------- sport input: новое значение в справочнике ---------- */
+  var sport = document.querySelector("[data-sport-input]");
+  if (sport) {
+    var sportHint = sport.closest(".field").querySelector("[data-sport-hint]");
+    var known = (sport.getAttribute("data-known") || "").split("|").filter(Boolean);
+    var baseText = sportHint ? sportHint.textContent : "";
+    var checkSport = function () {
+      if (!sportHint) return;
+      var v = sport.value.trim().toLowerCase();
+      if (v && known.indexOf(v) === -1) {
+        sportHint.textContent = "✨ «" + sport.value.trim() + "» — новый вид спорта, добавится в справочник и появится в фильтрах бота";
+        sportHint.classList.add("hint-new");
+      } else {
+        sportHint.textContent = baseText;
+        sportHint.classList.remove("hint-new");
+      }
+    };
+    sport.addEventListener("input", checkSport);
+    sport.addEventListener("change", checkSport);
+    checkSport();
+  }
+
+  /* ---------- phone input: мягкая маска +7 ---------- */
+  document.querySelectorAll('input[type="tel"]').forEach(function (input) {
+    input.addEventListener("focus", function () {
+      if (!input.value.trim()) input.value = "+7 ";
+    });
+    input.addEventListener("blur", function () {
+      if (input.value.trim() === "+7") input.value = "";
+    });
+  });
+
   /* ---------- live bot preview (mirrors app/bot/ui.py:event_card) ---------- */
   var form = document.querySelector("form[data-preview-source]");
   var out = document.querySelector("[data-preview-text]");

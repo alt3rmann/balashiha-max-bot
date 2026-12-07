@@ -178,3 +178,74 @@ async def test_admin_404s(client, admin_creds):
     assert r.status_code == 404
     r = await client.get("/admin/events/not-a-uuid/edit")
     assert r.status_code == 404
+
+
+async def test_category_normalized(client, session, admin_creds):
+
+    await _login(client)
+
+    r = await client.post("/admin/events/new", data={**FORM, "category": "ФУТБОЛ"}, follow_redirects=False)
+
+    assert r.status_code == 303
+
+    ev = (await session.execute(select(Event).where(Event.source == "admin"))).scalar_one()
+
+    assert ev.category == "футбол"
+
+    r = await client.post("/admin/events/new", data={**FORM, "category": "ГТО"}, follow_redirects=False)
+
+    assert r.status_code == 303
+
+
+
+
+
+async def test_category_new_sport_allowed(client, session, admin_creds):
+
+    await _login(client)
+
+    r = await client.post("/admin/events/new", data={**FORM, "category": "Пиклбол"}, follow_redirects=False)
+
+    assert r.status_code == 303
+
+    # form page contains the datalist with canonical suggestions
+
+    r = await client.get("/admin/events/new")
+
+    assert "sport-list" in r.text
+
+    assert 'value="футбол"' in r.text
+
+
+
+
+
+async def test_url_validation(client, session, admin_creds):
+
+    await _login(client)
+
+    r = await client.post("/admin/events/new", data={**FORM, "url": "не-ссылка"})
+
+    assert r.status_code == 422
+
+    assert "https://" in r.text
+
+    r = await client.post("/admin/events/new", data={**FORM, "url": "https://ok.ru/x", "registration": "https://reg.ru"}, follow_redirects=False)
+
+    assert r.status_code == 303
+
+
+
+
+
+async def test_contact_validation(client, admin_creds):
+
+    await _login(client)
+
+    r = await client.post("/admin/events/new", data={**FORM, "contact": "просто текст"})
+
+    assert r.status_code == 422
+
+    r = await client.post("/admin/events/new", data={**FORM, "contact": "+7 987 928-94-25"}, follow_redirects=False)
+
+    assert r.status_code == 303

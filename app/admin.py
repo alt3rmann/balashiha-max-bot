@@ -198,6 +198,24 @@ def _event_form_data(ev: Event | None) -> dict:
     }
 
 
+_URL_RE = re.compile(r"^https?://[^\s]{3,}$", re.I)
+_PHONE_RE = re.compile(r"^[+]?[\d\s()\-]{5,20}$")
+
+# Sport dictionary lives in services/sports (shared with the importer).
+from .services.sports import BASE_SPORT_SUGGESTIONS, normalize_category  # noqa: F401
+
+
+
+def _validate_url(value: str | None, label: str, errors: list[str]) -> str | None:
+    val = (value or "").strip()
+    if not val:
+        return None
+    if not _URL_RE.match(val):
+        errors.append(f"{label}: нужна ссылка вида https://…")
+        return val
+    return val
+
+
 def _form_to_fields(form: dict) -> tuple[dict, list[str]]:
     """Validate raw form dict -> (model field values, errors)."""
     errors: list[str] = []
@@ -240,19 +258,28 @@ def _form_to_fields(form: dict) -> tuple[dict, list[str]]:
         except ValueError:
             errors.append("Возраст «от/до» должен быть неотрицательным числом")
 
+    contact = (form.get("contact") or "").strip() or None
+    if contact and not _PHONE_RE.match(contact):
+        # phones may carry labels ('8 987 928-94-25 Екатерина') — allow digits
+        # plus letters, but reject pure garbage without a single digit
+        if not re.search(r"\d{5,}", re.sub(r"[\s()\-]", "", contact)):
+            errors.append("Контакт: укажите телефон, например +7 495 000-00-00")
+
+    price = (form.get("price") or "").strip() or None
+
     fields = {
         "title": title,
         "description": (form.get("description") or "").strip() or None,
-        "category": (form.get("category") or "").strip() or None,
+        "category": normalize_category(form.get("category")),
         "location": (form.get("location") or "").strip() or None,
         "district": (form.get("district") or "").strip() or None,
         "audience": (form.get("audience") or "").strip() or None,
         "organizer": (form.get("organizer") or "").strip() or None,
-        "contact": (form.get("contact") or "").strip() or None,
-        "url": (form.get("url") or "").strip() or None,
-        "registration": (form.get("registration") or "").strip() or None,
+        "contact": contact,
+        "url": _validate_url(form.get("url"), "Ссылка на событие", errors),
+        "registration": _validate_url(form.get("registration"), "Регистрация (ссылка)", errors),
         "participation": (form.get("participation") or "").strip() or None,
-        "price": (form.get("price") or "").strip() or None,
+        "price": price,
         "starts_at": starts_at,
         "ends_at": ends_at,
         "age": age,
@@ -346,11 +373,22 @@ async def events_index(
 
 # ---------------- create / edit ----------------
 
+async def _sport_suggestions(session: AsyncSession) -> list[str]:
+    """Sport dictionary for the datalist: canonical base list merged with
+    whatever categories already exist in the DB (incl. imported ones)."""
+    existing = await _list_categories_all(session)
+    merged = {s.lower(): s for s in BASE_SPORT_SUGGESTIONS}
+    for c in existing:
+        merged.setdefault(c.lower(), c)
+    return sorted(merged.values())
+
+
 @router.get("/events/new", response_class=HTMLResponse)
-async def event_new(request: Request):
+async def event_new(request: Request, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
     return templates.TemplateResponse(request, "event_form.html", _ctx(
         request, event=None, data=_event_form_data(None), errors=[], preview=None,
+        sports=await _sport_suggestions(session),
     ))
 
 
@@ -365,6 +403,7 @@ async def event_create(request: Request, session: AsyncSession = Depends(get_ses
     if errors:
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=None, data=data, errors=errors, preview=None,
+            sports=await _sport_suggestions(session),
         ), status_code=422)
     ev = Event(source="admin", external_id=uuid.uuid4().hex, **fields)
     session.add(ev)
@@ -392,6 +431,7 @@ async def event_edit(request: Request, event_id: str, session: AsyncSession = De
     return templates.TemplateResponse(request, "event_form.html", _ctx(
         request, event=ev, data=_event_form_data(ev), errors=[], preview=preview,
         preview_buttons=_preview_buttons(ev),
+        sports=await _sport_suggestions(session),
     ))
 
 
@@ -408,6 +448,7 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
             preview_buttons=_preview_buttons(ev),
+            sports=await _sport_suggestions(session),
         ), status_code=422)
     for k, v in fields.items():
         setattr(ev, k, v)
