@@ -258,10 +258,14 @@
   <div class="panel-head"><svg class="ic"><use href="#i-send"/></svg>Оповещения подписчиков</div>
   <div style="padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
     <form method="post" action="/admin/events/{{ event.id }}/notify-change"
+          data-confirm-title="Оповестить об изменении?"
+          data-confirm-ok="Разослать"
           data-confirm="Разослать уведомление об изменении всем, кто отслеживает событие или подписан на его вид спорта? Само событие при этом не меняется.">
       <button class="btn" type="submit"><svg class="ic"><use href="#i-send"/></svg>Оповестить об изменении</button>
     </form>
     <form method="post" action="/admin/events/{{ event.id }}/notify-cancel"
+          data-confirm-title="Оповестить об отмене?"
+          data-confirm-ok="Разослать"
           data-confirm="Разослать уведомление об отмене всем, кто отслеживает событие или подписан на его вид спорта? Внимание: само событие при этом НЕ отменяется — отмену нужно отметить чекбоксом и сохранить форму выше.">
       <button class="btn danger-solid" type="submit"><svg class="ic"><use href="#i-ban"/></svg>Оповестить об отмене</button>
     </form>
@@ -276,6 +280,8 @@
   <div class="panel-head"><svg class="ic"><use href="#i-trash"/></svg>Удаление</div>
   <div style="padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
     <form method="post" action="/admin/events/{{ event.id }}/delete"
+          data-confirm-title="Удалить в корзину?"
+          data-confirm-ok="Удалить"
           data-confirm="Удалить «{{ event.title }}» в корзину? Из бота оно исчезнет сразу. Через 14 дней событие будет стёрто окончательно. До этого его можно восстановить из корзины в общем списке.">
       <button class="btn danger-solid" type="submit"><svg class="ic"><use href="#i-trash"/></svg>Удалить</button>
     </form>

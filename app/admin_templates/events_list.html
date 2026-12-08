@@ -130,7 +130,7 @@
                 <svg class="ic"><use href="#{{ 'i-eye-off' if e.is_active else 'i-eye' }}"/></svg>
               </button>
             </form>
-            <form method="post" action="/admin/events/{{ e.id }}/delete" data-confirm="«{{ e.title }}» уйдёт в корзину: из бота исчезнет сразу, через 14 дней будет удалено насовсем. До этого его можно восстановить.">
+            <form method="post" action="/admin/events/{{ e.id }}/delete" data-confirm-title="Удалить в корзину?" data-confirm-ok="Удалить" data-confirm="«{{ e.title }}» уйдёт в корзину: из бота исчезнет сразу, через 14 дней будет удалено насовсем. До этого его можно восстановить.">
               <button class="icon-btn danger" type="submit" data-tip="Удалить в корзину" aria-label="Удалить"><svg class="ic"><use href="#i-trash"/></svg></button>
             </form>
             {% endif %}

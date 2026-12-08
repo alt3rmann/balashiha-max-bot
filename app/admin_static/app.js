@@ -30,6 +30,12 @@
       }
       ev.preventDefault();
       dlg.querySelector(".confirm-text").textContent = text;
+      // Per-form overrides keep the dialog honest: a broadcast confirmation
+      // must not look like a destructive delete.
+      dlg.querySelector("#confirm-title").textContent =
+        form.getAttribute("data-confirm-title") || "Подтвердить действие";
+      dlg.querySelector(".confirm-ok").textContent =
+        form.getAttribute("data-confirm-ok") || "Подтвердить";
       dlg.returnValue = "";
       dlg.showModal();
       dlg.addEventListener("close", function onClose() {
