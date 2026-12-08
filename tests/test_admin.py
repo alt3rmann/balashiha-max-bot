@@ -335,7 +335,7 @@ async def test_cancel_event_broadcast(client, admin_creds, session, monkeypatch)
     assert r.status_code == 303
     await session.refresh(ev)
     # notify is message-only: the event itself is untouched
-    assert ev.is_cancelled is False
+    assert ev.is_active is True
     # both tracker and subscriber got the cancellation
     assert len(sent_calls) == 2
     assert all("отменено" in t.lower() for _, t in sent_calls)
@@ -345,16 +345,18 @@ async def test_cancel_event_broadcast(client, admin_creds, session, monkeypatch)
     assert r.status_code == 303
     assert sent_calls == []
 
-    # marking cancelled through the form persists the state and drops pending reminders
+    # unpublishing through the form drops pending reminders (a hidden event
+    # must not ping trackers)
     from app.models import Reminder
+    data = {k: v for k, v in FORM.items() if k != "is_active"}
     r = await client.post(
         f"/admin/events/{ev.id}/edit",
-        data={**FORM, "title": "Отменяемое", "is_cancelled": "on"},
+        data={**data, "title": "Отменяемое"},
         follow_redirects=False,
     )
     assert r.status_code == 303
     await session.refresh(ev)
-    assert ev.is_cancelled is True
+    assert ev.is_active is False
     rows = (await session.execute(select(Reminder))).scalars().all()
     assert all(x.status.value == "cancelled" for x in rows)
 

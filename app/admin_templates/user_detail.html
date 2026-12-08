@@ -34,8 +34,7 @@
         <td class="col-date"><span class="muted">{{ fmt_msk(e.starts_at) }}</span></td>
         <td class="col-title"><a class="ev-title" href="/admin/events/{{ e.id }}/edit">{{ e.title }}</a></td>
         <td class="col-status">
-          {% if e.is_cancelled %}<span class="status off"><i></i>отменено</span>
-          {% elif e.is_active %}<span class="status on"><i></i>в боте</span>
+          {% if e.is_active %}<span class="status on"><i></i>в боте</span>
           {% else %}<span class="status off"><i></i>скрыто</span>{% endif %}
         </td>
       </tr>

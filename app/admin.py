@@ -182,7 +182,7 @@ def _age_bounds(age: str | None) -> tuple[str, str]:
 
 def _event_form_data(ev: Event | None) -> dict:
     if ev is None:
-        return {"is_free": True, "is_active": True, "is_cancelled": False}
+        return {"is_free": True, "is_active": True}
     age_from, age_to = _age_bounds(ev.age)
     return {
         "title": ev.title or "", "category": ev.category or "",
@@ -194,7 +194,7 @@ def _event_form_data(ev: Event | None) -> dict:
         "starts_at": _to_msk_input(ev.starts_at),
         "ends_at": _to_msk_input(ev.ends_at),
         "age_from": age_from, "age_to": age_to,
-        "is_free": ev.is_free, "is_active": ev.is_active, "is_cancelled": ev.is_cancelled,
+        "is_free": ev.is_free, "is_active": ev.is_active,
     }
 
 
@@ -285,7 +285,6 @@ def _form_to_fields(form: dict) -> tuple[dict, list[str]]:
         "age": age,
         "is_free": form.get("is_free") == "on",
         "is_active": form.get("is_active") == "on",
-        "is_cancelled": form.get("is_cancelled") == "on",
     }
     return fields, errors
 
@@ -421,7 +420,6 @@ async def event_create(request: Request, session: AsyncSession = Depends(get_ses
     data = _event_form_data(None) | {k: v for k, v in form.items()}
     data["is_free"] = form.get("is_free") == "on"
     data["is_active"] = form.get("is_active") == "on"
-    data["is_cancelled"] = form.get("is_cancelled") == "on"
     if errors:
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=None, data=data, errors=errors, preview=None,
@@ -471,19 +469,18 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
         data = _event_form_data(ev) | {k: v for k, v in form.items()}
         data["is_free"] = form.get("is_free") == "on"
         data["is_active"] = form.get("is_active") == "on"
-        data["is_cancelled"] = form.get("is_cancelled") == "on"
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
             preview_buttons=_preview_buttons(ev),
             sports=await _sport_suggestions(session),
         ), status_code=422)
-    was_visible = ev.is_active and not ev.is_cancelled
+    was_visible = ev.is_active
     for k, v in fields.items():
         setattr(ev, k, v)
     ev.updated_at = datetime.now(timezone.utc)
     await session.commit()
-    if ev.is_cancelled:
-        # dead event must not ping trackers anymore
+    if not ev.is_active:
+        # unpublished events must not ping trackers anymore
         from .services.reminders import cancel_event_reminders
         await cancel_event_reminders(session, ev.id)
     n = 0
@@ -564,8 +561,7 @@ async def import_toggle(request: Request, session: AsyncSession = Depends(get_se
 # ---------------- change / cancel notifications ----------------
 #
 # These routes ONLY send messages. They never mutate the event itself:
-# publication is the is_active form switch, cancellation is the is_cancelled
-# form switch, deletion is the trash flow below.
+# publication is the is_active form switch; deletion is the trash flow.
 
 def _when_msk(ev: Event) -> str:
     dt = ev.starts_at
@@ -588,7 +584,7 @@ async def _notify_new_if_visible(session: AsyncSession, ev: Event) -> int:
     """Subscriber heads-up for a freshly visible event. Dedupe in the log
     means re-saving the form or repeated toggles never spam: the first send
     is the only one."""
-    if not ev.is_active or ev.is_cancelled or ev.deleted_at is not None:
+    if not ev.is_active or ev.deleted_at is not None:
         return 0
     from .bot import MaxApiClient
     from .services.broadcast import notify_new_events
@@ -613,7 +609,7 @@ async def event_notify_cancel(request: Request, event_id: str, session: AsyncSes
         _flash(request, "Некому слать: на событие никто не подписан", "warn")
     else:
         msg = f"Рассылка об отмене: {sent} отправлено" + (f", {failed} не дошло" if failed else "")
-        _flash(request, msg + ". Само событие не менялось — отметь «Отменено» в форме и сохрани, если его нужно убрать из афиши")
+        _flash(request, msg + ". Само событие не менялось — выключи «Опубликовано» или удали в корзину, если его нужно убрать из афиши")
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
 
 

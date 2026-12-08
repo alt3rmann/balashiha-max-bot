@@ -170,7 +170,7 @@ async def notify_new_events(session: AsyncSession, client, event_ids: list[uuid.
     stats = {"events": 0, "sent": 0, "failed": 0}
     for eid in event_ids:
         ev = (await session.execute(select(Event).where(Event.id == eid))).scalar_one_or_none()
-        if ev is None or not ev.is_active or ev.is_cancelled or ev.deleted_at is not None:
+        if ev is None or not ev.is_active or ev.deleted_at is not None:
             continue
         users = await new_event_audience(session, ev)
         sent, failed = await deliver(session, client, users, ev, "new", new_event_text(ev))

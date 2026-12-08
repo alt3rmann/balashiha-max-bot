@@ -33,13 +33,6 @@
 </div>
 {% endif %}
 
-{% if event and event.is_cancelled %}
-<div class="alert alert-error" role="alert">
-  <span class="alert-ic"><svg class="ic"><use href="#i-ban"/></svg></span>
-  <div><strong>Мероприятие отменено</strong> — скрыто из бота, отслеживающие получили рассылку. Внизу страницы можно снять отмену.</div>
-</div>
-{% endif %}
-
 <div class="form-layout">
 <form method="post" class="event-form" novalidate data-validate data-preview-source
       action="{{ '/admin/events/new' if not event else '/admin/events/' ~ event.id ~ '/edit' }}">
@@ -186,11 +179,6 @@
       <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
       <span class="switch-text"><strong>Опубликовано (показывать в боте)</strong><small data-on="Жители увидят событие в афише" data-off="Событие скрыто, его видно только здесь"></small></span>
     </label>
-    <label class="switch switch-pub">
-      <input type="checkbox" name="is_cancelled" {% if data.is_cancelled %}checked{% endif %}>
-      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-      <span class="switch-text"><strong>Отменено</strong><small data-on="Отменённое событие не показывается в боте; чтобы предупредить людей, отправьте оповещение об отмене ниже" data-off="Событие состоится"></small></span>
-    </label>
     </div>
     <div class="form-actions">
       <a class="btn ghost" href="/admin">Отмена</a>
@@ -266,14 +254,11 @@
     <form method="post" action="/admin/events/{{ event.id }}/notify-cancel"
           data-confirm-title="Оповестить об отмене?"
           data-confirm-ok="Разослать"
-          data-confirm="Разослать уведомление об отмене всем, кто отслеживает событие или подписан на его вид спорта? Внимание: само событие при этом НЕ отменяется — отмену нужно отметить чекбоксом и сохранить форму выше.">
+          data-confirm="Разослать уведомление об отмене всем, кто отслеживает событие или подписан на его вид спорта? Внимание: само событие при этом НЕ снимается с публикации — чтобы убрать его из афиши, выключи «Опубликовано» и сохрани форму выше, либо удали в корзину.">
       <button class="btn danger-solid" type="submit"><svg class="ic"><use href="#i-ban"/></svg>Оповестить об отмене</button>
     </form>
     <span class="hint">Это только рассылки, состояние события они не меняют. Уходят тем, кто отслеживает событие, подписан на его вид спорта или на все события. Повторно один и тот же текст одному человеку не уйдёт.</span>
   </div>
-  {% if event.is_cancelled %}
-  <div style="padding: 0 20px 16px;"><span class="status off"><i></i>в форме отмечено как отменённое — из бота скрыто</span></div>
-  {% endif %}
 </section>
 
 <section class="panel panel-danger" style="margin-top: 20px;">

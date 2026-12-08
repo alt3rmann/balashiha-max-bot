@@ -100,7 +100,7 @@ async def deliver_due_reminders(client: MaxApiClient) -> None:
             event = (
                 await session.execute(select(Event).where(Event.id == reminder.event_id))
             ).scalar_one_or_none()
-            if event is None or event.is_cancelled:
+            if event is None or not event.is_active or event.deleted_at is not None:
                 await mark_sent(session, reminder)
                 continue
             starts = event.starts_at
