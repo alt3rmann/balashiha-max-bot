@@ -9,10 +9,12 @@ from app.schemas import EventIn
 @pytest.mark.asyncio
 async def test_upsert_idempotent(session, event_payload):
     ev = EventIn(**event_payload)
-    created, updated = await services.upsert_events(session, [ev])
+    created, updated, ids = await services.upsert_events(session, [ev])
     assert (created, updated) == (1, 0)
-    created, updated = await services.upsert_events(session, [ev])
+    assert len(ids) == 1
+    created, updated, ids = await services.upsert_events(session, [ev])
     assert (created, updated) == (0, 1)
+    assert ids == []
 
 
 @pytest.mark.asyncio

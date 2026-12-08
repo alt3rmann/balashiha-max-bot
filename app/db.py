@@ -28,6 +28,9 @@ async def init_db() -> None:
                 "ALTER TABLE events ADD COLUMN IF NOT EXISTS is_cancelled BOOLEAN NOT NULL DEFAULT FALSE"
             ))
             await conn.execute(text(
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ"
+            ))
+            await conn.execute(text(
                 "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS lead_minutes INTEGER NOT NULL DEFAULT 1440"
             ))
             # one reminder per (user,event,interval) instead of per (user,event)

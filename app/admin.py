@@ -182,7 +182,7 @@ def _age_bounds(age: str | None) -> tuple[str, str]:
 
 def _event_form_data(ev: Event | None) -> dict:
     if ev is None:
-        return {"is_free": True, "is_active": True}
+        return {"is_free": True, "is_active": True, "is_cancelled": False}
     age_from, age_to = _age_bounds(ev.age)
     return {
         "title": ev.title or "", "category": ev.category or "",
@@ -194,7 +194,7 @@ def _event_form_data(ev: Event | None) -> dict:
         "starts_at": _to_msk_input(ev.starts_at),
         "ends_at": _to_msk_input(ev.ends_at),
         "age_from": age_from, "age_to": age_to,
-        "is_free": ev.is_free, "is_active": ev.is_active,
+        "is_free": ev.is_free, "is_active": ev.is_active, "is_cancelled": ev.is_cancelled,
     }
 
 
@@ -285,6 +285,7 @@ def _form_to_fields(form: dict) -> tuple[dict, list[str]]:
         "age": age,
         "is_free": form.get("is_free") == "on",
         "is_active": form.get("is_active") == "on",
+        "is_cancelled": form.get("is_cancelled") == "on",
     }
     return fields, errors
 
@@ -349,7 +350,11 @@ async def events_index(
     stmt = select(Event).order_by(Event.starts_at.desc())
     if category:
         stmt = stmt.where(Event.category == category)
-    rows = list((await session.execute(stmt)).scalars())
+    rows_all = list((await session.execute(stmt)).scalars())
+    trashed = [e for e in rows_all if e.deleted_at is not None]
+    rows = [e for e in rows_all if e.deleted_at is None]
+    if view == "trash":
+        rows = trashed
     now = datetime.now(timezone.utc)
 
     def _is_upcoming(e: Event) -> bool:
@@ -364,6 +369,7 @@ async def events_index(
         "hidden": sum(1 for e in rows if not e.is_active),
         "upcoming": sum(1 for e in rows if _is_upcoming(e)),
         "past": sum(1 for e in rows if e.starts_at and not _is_upcoming(e)),
+        "trash": len(trashed),
     }
     if view == "active":
         rows = [e for e in rows if e.is_active]
@@ -415,6 +421,7 @@ async def event_create(request: Request, session: AsyncSession = Depends(get_ses
     data = _event_form_data(None) | {k: v for k, v in form.items()}
     data["is_free"] = form.get("is_free") == "on"
     data["is_active"] = form.get("is_active") == "on"
+    data["is_cancelled"] = form.get("is_cancelled") == "on"
     if errors:
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=None, data=data, errors=errors, preview=None,
@@ -423,7 +430,9 @@ async def event_create(request: Request, session: AsyncSession = Depends(get_ses
     ev = Event(source="admin", external_id=uuid.uuid4().hex, **fields)
     session.add(ev)
     await session.commit()
-    _flash(request, "Событие создано")
+    await session.refresh(ev)
+    n = await _notify_new_if_visible(session, ev)
+    _flash(request, "Событие создано" + (f", оповещения подписчикам: {n}" if n else ""))
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
 
 
@@ -462,16 +471,25 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
         data = _event_form_data(ev) | {k: v for k, v in form.items()}
         data["is_free"] = form.get("is_free") == "on"
         data["is_active"] = form.get("is_active") == "on"
+        data["is_cancelled"] = form.get("is_cancelled") == "on"
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
             preview_buttons=_preview_buttons(ev),
             sports=await _sport_suggestions(session),
         ), status_code=422)
+    was_visible = ev.is_active and not ev.is_cancelled
     for k, v in fields.items():
         setattr(ev, k, v)
     ev.updated_at = datetime.now(timezone.utc)
     await session.commit()
-    _flash(request, "Событие сохранено")
+    if ev.is_cancelled:
+        # dead event must not ping trackers anymore
+        from .services.reminders import cancel_event_reminders
+        await cancel_event_reminders(session, ev.id)
+    n = 0
+    if not was_visible:
+        n = await _notify_new_if_visible(session, ev)
+    _flash(request, "Событие сохранено" + (f", оповещения подписчикам: {n}" if n else ""))
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
 
 
@@ -492,12 +510,31 @@ async def event_toggle(request: Request, event_id: str, session: AsyncSession = 
 
 @router.post("/events/{event_id}/delete")
 async def event_delete(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    """Soft delete: move to trash (deleted_at). Bot queries exclude trashed
+    rows immediately; the worker hard-deletes after TRASH_DAYS. Restorable
+    from the trash view until then."""
     _require_admin(request)
     ev = await _get_event_or_404(session, event_id)
-    await session.delete(ev)
+    if ev.deleted_at is not None:
+        _flash(request, "Событие уже в корзине", "warn")
+        return RedirectResponse("/admin?view=trash", status_code=303)
+    ev.deleted_at = datetime.now(timezone.utc)
+    ev.is_active = False
+    ev.updated_at = datetime.now(timezone.utc)
     await session.commit()
-    _flash(request, "Событие удалено")
+    _flash(request, "Событие в корзине. Через 14 дней будет удалено насовсем; до этого его можно восстановить")
     return RedirectResponse("/admin", status_code=303)
+
+
+@router.post("/events/{event_id}/restore-trash")
+async def event_restore_trash(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    ev = await _get_event_or_404(session, event_id)
+    ev.deleted_at = None
+    ev.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    _flash(request, "Событие восстановлено из корзины. Оно скрыто — опубликуй кнопкой, если нужно")
+    return RedirectResponse("/admin?view=trash", status_code=303)
 
 
 # ---------------- import ----------------
@@ -524,7 +561,11 @@ async def import_toggle(request: Request, session: AsyncSession = Depends(get_se
 
 
 
-# ---------------- cancel / change broadcast ----------------
+# ---------------- change / cancel notifications ----------------
+#
+# These routes ONLY send messages. They never mutate the event itself:
+# publication is the is_active form switch, cancellation is the is_cancelled
+# form switch, deletion is the trash flow below.
 
 def _when_msk(ev: Event) -> str:
     dt = ev.starts_at
@@ -533,53 +574,61 @@ def _when_msk(ev: Event) -> str:
     return dt.astimezone(MSK).strftime("%d.%m.%Y в %H:%M")
 
 
-@router.post("/events/{event_id}/cancel")
-async def event_cancel(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
-    """Cancel the event and broadcast the cancellation to watchers/subscribers."""
-    _require_admin(request)
-    from .services.broadcast import broadcast, cancellation_text, event_audience
-    from .services.reminders import cancel_event_reminders
+async def _notify(session: AsyncSession, ev: Event, kind: str, text: str) -> tuple[int, int]:
+    from .bot import MaxApiClient
+    from .services.broadcast import deliver, event_audience
 
-    ev = await _get_event_or_404(session, event_id)
-    if ev.is_cancelled:
-        _flash(request, "Событие уже отменено", "warn")
-        return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
-    ev.is_cancelled = True
-    ev.is_active = False
-    ev.updated_at = datetime.now(timezone.utc)
-    await session.commit()
-    await cancel_event_reminders(session, ev.id)
     users = await event_audience(session, ev)
-    sent, failed = await broadcast(session, users, cancellation_text(ev, _when_msk(ev)))
-    _flash(request, f"Событие отменено. Рассылка: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
-    return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+    if not users:
+        return 0, 0
+    return await deliver(session, MaxApiClient(), users, ev, kind, text)
 
 
-@router.post("/events/{event_id}/restore")
-async def event_restore(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
-    """Undo cancellation (no broadcast — admin decides what to say)."""
+async def _notify_new_if_visible(session: AsyncSession, ev: Event) -> int:
+    """Subscriber heads-up for a freshly visible event. Dedupe in the log
+    means re-saving the form or repeated toggles never spam: the first send
+    is the only one."""
+    if not ev.is_active or ev.is_cancelled or ev.deleted_at is not None:
+        return 0
+    from .bot import MaxApiClient
+    from .services.broadcast import notify_new_events
+
+    client = MaxApiClient()
+    if not client.token:
+        return 0
+    stats = await notify_new_events(session, client, [ev.id])
+    return stats["sent"]
+
+
+@router.post("/events/{event_id}/notify-cancel")
+async def event_notify_cancel(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
+    """Broadcast 'event cancelled' to watchers/subscribers. Does NOT mark the
+    event cancelled — that is the form checkbox, saved explicitly by the admin."""
     _require_admin(request)
+    from .services.broadcast import cancellation_text
+
     ev = await _get_event_or_404(session, event_id)
-    ev.is_cancelled = False
-    ev.updated_at = datetime.now(timezone.utc)
-    await session.commit()
-    _flash(request, "Отмена снята. Событие пока скрыто — опубликуй кнопкой выше, если нужно")
+    sent, failed = await _notify(session, ev, "cancel", cancellation_text(ev, _when_msk(ev)))
+    if not sent and not failed:
+        _flash(request, "Некому слать: на событие никто не подписан", "warn")
+    else:
+        msg = f"Рассылка об отмене: {sent} отправлено" + (f", {failed} не дошло" if failed else "")
+        _flash(request, msg + ". Само событие не менялось — отметь «Отменено» в форме и сохрани, если его нужно убрать из афиши")
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
 
 
 @router.post("/events/{event_id}/notify-change")
 async def event_notify_change(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
-    """Broadcast 'event changed' to watchers/subscribers."""
+    """Broadcast 'event changed' to watchers/subscribers (deduped per user)."""
     _require_admin(request)
-    from .services.broadcast import broadcast, change_text, event_audience
+    from .services.broadcast import change_text
 
     ev = await _get_event_or_404(session, event_id)
-    users = await event_audience(session, ev)
-    if not users:
+    sent, failed = await _notify(session, ev, "change", change_text(ev, _when_msk(ev)))
+    if not sent and not failed:
         _flash(request, "Некому слать: на событие никто не подписан", "warn")
-        return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
-    sent, failed = await broadcast(session, users, change_text(ev, _when_msk(ev)))
-    _flash(request, f"Рассылка об изменении: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
+    else:
+        _flash(request, f"Рассылка об изменении: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
 
 

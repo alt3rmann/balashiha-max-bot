@@ -129,12 +129,22 @@ async def test_toggle_event(client, session, seed_event, admin_creds):
 
 
 async def test_delete_event(client, session, seed_event, admin_creds):
+    """Delete is a soft trash move now, not a hard delete."""
     await _login(client)
     r = await client.post(
         f"/admin/events/{seed_event.id}/delete", follow_redirects=False
     )
     assert r.status_code == 303
-    assert (await session.execute(select(Event).where(Event.id == seed_event.id))).scalar_one_or_none() is None
+    await session.refresh(seed_event)
+    assert seed_event.deleted_at is not None
+    assert seed_event.is_active is False
+    # restore brings it back (still hidden)
+    r = await client.post(
+        f"/admin/events/{seed_event.id}/restore-trash", follow_redirects=False
+    )
+    assert r.status_code == 303
+    await session.refresh(seed_event)
+    assert seed_event.deleted_at is None
 
 
 async def test_list_search_and_filter(client, session, seed_event, admin_creds):
@@ -321,21 +331,32 @@ async def test_cancel_event_broadcast(client, admin_creds, session, monkeypatch)
         return {"ok": True}
     monkeypatch.setattr(MaxApiClient, "send_message", fake_send)
 
-    r = await client.post(f"/admin/events/{ev.id}/cancel", follow_redirects=False)
+    r = await client.post(f"/admin/events/{ev.id}/notify-cancel", follow_redirects=False)
     assert r.status_code == 303
     await session.refresh(ev)
-    assert ev.is_cancelled is True and ev.is_active is False
+    # notify is message-only: the event itself is untouched
+    assert ev.is_cancelled is False
     # both tracker and subscriber got the cancellation
     assert len(sent_calls) == 2
     assert all("отменено" in t.lower() for _, t in sent_calls)
-    # reminders cancelled
+    # dedupe: a repeated click never resends to the same users
+    sent_calls.clear()
+    r = await client.post(f"/admin/events/{ev.id}/notify-cancel", follow_redirects=False)
+    assert r.status_code == 303
+    assert sent_calls == []
+
+    # marking cancelled through the form persists the state and drops pending reminders
     from app.models import Reminder
+    r = await client.post(
+        f"/admin/events/{ev.id}/edit",
+        data={**FORM, "title": "Отменяемое", "is_cancelled": "on"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    await session.refresh(ev)
+    assert ev.is_cancelled is True
     rows = (await session.execute(select(Reminder))).scalars().all()
     assert all(x.status.value == "cancelled" for x in rows)
-    # no duplicate cancel broadcast
-    sent_calls.clear()
-    r = await client.post(f"/admin/events/{ev.id}/cancel", follow_redirects=False)
-    assert sent_calls == []
 
 
 async def test_notify_change_broadcast(client, admin_creds, session, monkeypatch):
@@ -356,3 +377,50 @@ async def test_notify_change_broadcast(client, admin_creds, session, monkeypatch
     r = await client.post(f"/admin/events/{ev.id}/notify-change", follow_redirects=False)
     assert r.status_code == 303
     assert len(sent_calls) == 1 and "изменилось" in sent_calls[0][1].lower()
+
+
+async def test_new_event_notifies_category_subscriber_once(client, admin_creds, session, monkeypatch):
+    """Publishing a visible event pings category subscribers exactly once."""
+    await _login(client)
+    from app.services import get_or_create_user, add_subscription
+    user = await get_or_create_user(session, max_user_id=891)
+    await add_subscription(session, user, "футбол")
+    other = await get_or_create_user(session, max_user_id=892)
+    await add_subscription(session, other, "хоккей")
+
+    sent_calls = []
+    from app.bot import MaxApiClient
+    async def fake_send(self, user_id=None, chat_id=None, text=None, attachments=None):
+        sent_calls.append((user_id, text))
+        return {"ok": True}
+    monkeypatch.setattr(MaxApiClient, "send_message", fake_send)
+
+    r = await client.post("/admin/events/new", data={**FORM, "title": "Футболка новая"}, follow_redirects=False)
+    assert r.status_code == 303
+    # only the футбол subscriber got the new-event notice
+    assert len(sent_calls) == 1
+    assert sent_calls[0][0] == 891
+    assert "Новое событие" in sent_calls[0][1]
+
+    # re-saving the same event does not spam again
+    ev = (await session.execute(select(Event).where(Event.title == "Футболка новая"))).scalar_one()
+    sent_calls.clear()
+    await client.post(f"/admin/events/{ev.id}/edit", data={**FORM, "title": "Футболка новая"}, follow_redirects=False)
+    assert sent_calls == []
+
+    # hidden create sends nothing
+    data = {k: v for k, v in FORM.items() if k != "is_active"}
+    await client.post("/admin/events/new", data={**data, "title": "Скрытое футбольное"}, follow_redirects=False)
+    assert sent_calls == []
+
+
+async def test_trash_excluded_from_index_and_restorable(client, session, seed_event, admin_creds):
+    await _login(client)
+    await client.post(f"/admin/events/{seed_event.id}/delete", follow_redirects=False)
+    r = await client.get("/admin")
+    assert "Спортивный праздник" not in r.text
+    r = await client.get("/admin", params={"view": "trash"})
+    assert "Спортивный праздник" in r.text
+    # bot-side listing excludes trashed too
+    from app.services import list_events
+    assert await list_events(session, category=seed_event.category) == []

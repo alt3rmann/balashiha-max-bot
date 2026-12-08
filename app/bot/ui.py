@@ -201,10 +201,13 @@ HELP_TEXT = (
     "📅 «Афиша» — ближайшие события. Над списком есть фильтры:\n"
     "🏷 вид спорта, 📆 период (сегодня/завтра/неделя/месяц), 🎂 возраст —\n"
     "их можно комбинировать, ❌ сбрасывает все. Нажми на событие в списке,\n"
-    "чтобы открыть карточку: там кнопка 🔔 «Отслеживать» — пришлю напоминания перед началом.\n\n"
+    "чтобы открыть карточку: там кнопка 🔔 «Отслеживать».\n\n"
+    "🔔 «Отслеживаемое» — конкретные события, за которыми ты следишь:\n"
+    "пришлю напоминание за сутки и за 12 часов до начала, а если событие\n"
+    "отменят или изменят — сразу сообщу.\n\n"
+    "🏷 «Подписки» — целые виды спорта: когда в афише появляется новое\n"
+    "событие твоего вида, присылаю о нём сообщение.\n\n"
     "Команда /events <текст> ищет по виду спорта и названию.\n\n"
-    "🔔 «Отслеживаемое» — события, за которыми ты следишь.\n"
-    "🔔 «Подписки» — пришлю новые события выбранной категории.\n\n"
     "Заметил ошибку в описании? Напиши сообщение вида:\n"
     "/report <что не так>"
 )
@@ -213,7 +216,7 @@ HELP_TEXT = (
 def main_menu() -> tuple[str, list[dict[str, Any]]]:
     return MAIN_MENU_TEXT, keyboard(
         [cb("📅 Афиша", "ev:list:0"), cb("🔔 Отслеживаемое", "fav:list:0")],
-        [cb("❓ Помощь", "help")],
+        [cb("🏷 Подписки", "sub:menu"), cb("❓ Помощь", "help")],
     )
 
 
@@ -469,17 +472,29 @@ def event_card(ev, back: str | None = None, *, is_favorite: bool = False, is_rem
 
 
 def subscriptions_menu(categories: list[str], my_subs) -> tuple[str, list[dict[str, Any]]]:
-    lines = ["🔔 Подписки на новые события."]
-    if my_subs:
-        names = [s.category or "все события" for s in my_subs]
-        lines.append("У тебя уже есть: " + ", ".join(names) + ".")
-    lines.append("Нажми на категорию, чтобы подписаться:")
+    """Manage sport subscriptions: toggle off existing, add new categories."""
+    lines = ["🔔 Подписки на новые события.", ""]
+    rows: list[list[dict[str, Any]]] = []
+    active = {s.category for s in my_subs}
 
-    rows = [
-        [cb(f"🔔 {cat}", f"sub:cat:{i}")]
-        for i, cat in enumerate(categories[:MAX_CATEGORIES])
-    ]
-    rows.append([cb("🔔 Все события", "sub:all"), cb("📋 Мои подписки", "sub:list")])
+    if my_subs:
+        lines.append("Твои подписки — нажми, чтобы отписаться:")
+        for i, s in enumerate(my_subs):
+            rows.append([cb(f"🔕 {s.category or 'все события'}", f"sub:unsub:{i}")])
+        lines.append("")
+    else:
+        lines.append("Активных подписок пока нет.")
+        lines.append("")
+
+    available = [c for c in categories[:MAX_CATEGORIES] if c not in active]
+    if available:
+        lines.append("Подписаться ещё:")
+        for i, cat in enumerate(categories[:MAX_CATEGORIES]):
+            if cat in active:
+                continue
+            rows.append([cb(f"🔔 {cat}", f"sub:cat:{i}")])
+    if None not in active and all(s.category is not None for s in my_subs):
+        rows.append([cb("🔔 Все события подряд", "sub:all")])
     rows.append([cb("🏠 Меню", "menu")])
     return "\n".join(lines), keyboard(*rows)
 

@@ -121,7 +121,7 @@ async def _event_card_reply(session: AsyncSession, user, arg: str | None):
     """Render the event card for '<ref>[:<back>]'; used by view/fav/unfav."""
     ref, back = _split_ref_back(arg)
     event = await services.get_event_by_user_ref(session, ref)
-    if event is None:
+    if event is None or event.deleted_at is not None:
         return "Событие не найдено.", None, None
     is_fav = await services.is_tracked(session, user, event.id)
     text, att = ui.event_card(event, back, is_favorite=is_fav)
@@ -258,7 +258,7 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             note = f"Отписался от «{category}»"
         else:
             await services.add_subscription(session, user, category)
-            note = f"Подписался на «{category}» 🔔"
+            note = f"Подписался на «{category}» 🔔 Пришлю новые события этого вида."
         # Return to the same filtered afisha page with the button state updated.
         state = ui.parse_filter_code(parts[1]) if len(parts) > 1 else ui.FilterState(cat=idx)
         text, att = await _events_screen(session, state, user=user)
@@ -272,9 +272,24 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         subs = await services.list_subscriptions(session, user)
         text, att = ui.my_subscriptions_view(subs)
         return None, text, att
+    if action == "sub:unsub":
+        try:
+            idx = int(arg or 0)
+        except ValueError:
+            idx = -1
+        subs = await services.list_subscriptions(session, user)
+        if 0 <= idx < len(subs):
+            removed = await services.remove_subscription(session, user, subs[idx].id)
+            label = subs[idx].category or "все события"
+            note = f"Отписался от «{label}» 🔕" if removed else "Этой подписки уже нет."
+        else:
+            note = "Подписка не найдена."
+        text, att = await _subs_screen(session, user)
+        return note, text, att
     if action == "sub:all":
         await services.add_subscription(session, user, None)
-        return "Подписан на все новые события 🔔", None, None
+        text, att = await _subs_screen(session, user)
+        return "Подписан на все новые события 🔔", text, att
     if action == "sub:cat":
         try:
             idx = int(arg or 0)
@@ -284,7 +299,8 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         if 0 <= idx < len(categories):
             cat = categories[idx]
             await services.add_subscription(session, user, cat)
-            return f"Подписан на «{cat}» 🔔", None, None
+            text, att = await _subs_screen(session, user)
+            return f"Подписан на «{cat}» 🔔", text, att
         return "Категория не найдена.", None, None
 
     logger.info("unknown callback payload: %r", callback.get("payload"))

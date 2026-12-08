@@ -283,8 +283,9 @@ async def test_upsert_roundtrip_new_fields(session):
 
     ev, _ = importer().normalize(dict(HEADERS_ROW), 0)
 
-    created, updated = await upsert_events(session, [ev])
+    created, updated, ids = await upsert_events(session, [ev])
     assert created == 1
+    assert len(ids) == 1
     stored = (await session.execute(select(Event))).scalar_one()
     assert stored.external_id == "evt-42"
     assert stored.district == "Центр"
@@ -292,7 +293,7 @@ async def test_upsert_roundtrip_new_fields(session):
     assert stored.registration == "https://reg.example.ru/evt-42"
     # re-import with changed title updates, not duplicates
     ev2, _ = importer().normalize(dict(HEADERS_ROW, **{"Название": "Обновлено"}), 0)
-    created, updated = await upsert_events(session, [ev2])
+    created, updated, ids = await upsert_events(session, [ev2])
     assert created == 0 and updated == 1
     stored2 = (await session.execute(select(Event))).scalar_one()
     assert stored2.title == "Обновлено"

@@ -30,6 +30,10 @@
     <span class="stat-ic tone-slate"><svg class="ic"><use href="#i-calendar"/></svg></span>
     <span class="stat-num">{{ stats.past }}</span><span class="stat-label">прошедшие</span>
   </a>
+  <a class="stat {{ 'stat-on' if view == 'trash' }}" href="/admin?view=trash{% if category %}&category={{ category | urlencode }}{% endif %}">
+    <span class="stat-ic tone-slate"><svg class="ic"><use href="#i-trash"/></svg></span>
+    <span class="stat-num">{{ stats.trash }}</span><span class="stat-label">корзина</span>
+  </a>
 </section>
 
 <section class="panel">
@@ -108,21 +112,28 @@
           {% else %}<span class="muted">—</span>{% endif %}
         </td>
         <td class="col-status">
-          {% if e.is_cancelled %}<span class="status off"><i></i>отменено</span>
+          {% if e.deleted_at is not none %}<span class="status off"><i></i>в корзине</span>
+          {% elif e.is_cancelled %}<span class="status off"><i></i>отменено</span>
           {% elif e.is_active %}<span class="status on"><i></i>в боте</span>
           {% else %}<span class="status off"><i></i>скрыто</span>{% endif %}
         </td>
         <td class="col-actions">
           <div class="actions">
+            {% if e.deleted_at is not none %}
+            <form method="post" action="/admin/events/{{ e.id }}/restore-trash">
+              <button class="icon-btn" type="submit" data-tip="Восстановить из корзины" aria-label="Восстановить"><svg class="ic"><use href="#i-check"/></svg></button>
+            </form>
+            {% else %}
             <a class="icon-btn" href="/admin/events/{{ e.id }}/edit" data-tip="Редактировать" aria-label="Редактировать"><svg class="ic"><use href="#i-edit"/></svg></a>
             <form method="post" action="/admin/events/{{ e.id }}/toggle">
               <button class="icon-btn" type="submit" data-tip="{{ 'Скрыть из бота' if e.is_active else 'Показать в боте' }}" aria-label="{{ 'Скрыть' if e.is_active else 'Показать' }}">
                 <svg class="ic"><use href="#{{ 'i-eye-off' if e.is_active else 'i-eye' }}"/></svg>
               </button>
             </form>
-            <form method="post" action="/admin/events/{{ e.id }}/delete" data-confirm="«{{ e.title }}» будет удалено безвозвратно. Пользователи бота его больше не увидят.">
-              <button class="icon-btn danger" type="submit" data-tip="Удалить" aria-label="Удалить"><svg class="ic"><use href="#i-trash"/></svg></button>
+            <form method="post" action="/admin/events/{{ e.id }}/delete" data-confirm="«{{ e.title }}» уйдёт в корзину: из бота исчезнет сразу, через 14 дней будет удалено насовсем. До этого его можно восстановить.">
+              <button class="icon-btn danger" type="submit" data-tip="Удалить в корзину" aria-label="Удалить"><svg class="ic"><use href="#i-trash"/></svg></button>
             </form>
+            {% endif %}
           </div>
         </td>
       </tr>

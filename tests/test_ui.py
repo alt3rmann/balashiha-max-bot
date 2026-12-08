@@ -50,7 +50,7 @@ def test_main_menu_buttons():
     text, att = ui.main_menu()
     assert "Привет" in text
     payloads = [b["payload"] for row in att[0]["payload"]["buttons"] for b in row]
-    assert payloads == ["ev:list:0", "fav:list:0", "help"]
+    assert payloads == ["ev:list:0", "fav:list:0", "sub:menu", "help"]
 
 
 def test_parse_payload():
@@ -240,13 +240,25 @@ async def test_callback_subscribe_by_category_index(session, seed_event):
     client = FakeClient()
     await handler.handle_update(session, _callback_update("sub:menu"), client)
     menu_msg = client.answered[-1]["message"]
-    assert "спорт" in menu_msg["text"] or "категор" in menu_msg["text"]
+    assert "Подписки" in menu_msg["text"]
+    # the seed category is offered as a subscribe button
+    buttons = [b for row in menu_msg["attachments"][0]["payload"]["buttons"] for b in row]
+    assert any(b["text"] == "🔔 спорт" for b in buttons)
 
     await handler.handle_update(session, _callback_update("sub:cat:0"), client)
     assert "Подписан на «спорт»" in client.answered[-1]["notification"]
+    # menu re-rendered: the subscription now shows as a 🔕 unsubscribe button
+    menu_msg = client.answered[-1]["message"]
+    buttons = [b for row in menu_msg["attachments"][0]["payload"]["buttons"] for b in row]
+    assert any(b["text"] == "🔕 спорт" for b in buttons)
+    assert not any(b["text"] == "🔔 спорт" for b in buttons)
 
-    await handler.handle_update(session, _callback_update("sub:list"), client)
-    assert "спорт" in client.answered[-1]["message"]["text"]
+    # unsubscribe flow removes it again
+    await handler.handle_update(session, _callback_update("sub:unsub:0"), client)
+    assert "Отписался" in client.answered[-1]["notification"]
+    menu_msg = client.answered[-1]["message"]
+    buttons = [b for row in menu_msg["attachments"][0]["payload"]["buttons"] for b in row]
+    assert any(b["text"] == "🔔 спорт" for b in buttons)
 
 
 async def test_callback_unknown_payload(session):

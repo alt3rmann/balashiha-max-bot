@@ -180,11 +180,18 @@
   </section>
 
   <div class="form-bar">
+    <div class="form-bar-switches">
     <label class="switch switch-pub">
       <input type="checkbox" name="is_active" {% if data.is_active %}checked{% endif %}>
       <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
       <span class="switch-text"><strong>Опубликовано (показывать в боте)</strong><small data-on="Жители увидят событие в афише" data-off="Событие скрыто, его видно только здесь"></small></span>
     </label>
+    <label class="switch switch-pub">
+      <input type="checkbox" name="is_cancelled" {% if data.is_cancelled %}checked{% endif %}>
+      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+      <span class="switch-text"><strong>Отменено</strong><small data-on="Отменённое событие не показывается в боте; чтобы предупредить людей, отправьте оповещение об отмене ниже" data-off="Событие состоится"></small></span>
+    </label>
+    </div>
     <div class="form-actions">
       <a class="btn ghost" href="/admin">Отмена</a>
       <button type="submit" class="btn primary lg"><svg class="ic"><use href="#i-check"/></svg>Сохранить</button>
@@ -248,25 +255,31 @@
 </section>
 
 <section class="panel" style="margin-top: 20px;">
-  <div class="panel-head"><svg class="ic"><use href="#i-send"/></svg>Рассылки и отмена</div>
+  <div class="panel-head"><svg class="ic"><use href="#i-send"/></svg>Оповещения подписчиков</div>
   <div style="padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
-    {% if not event.is_cancelled %}
     <form method="post" action="/admin/events/{{ event.id }}/notify-change"
-          data-confirm="Разослать уведомление об изменении всем, кто отслеживает событие или подписан на его вид спорта?">
+          data-confirm="Разослать уведомление об изменении всем, кто отслеживает событие или подписан на его вид спорта? Само событие при этом не меняется.">
       <button class="btn" type="submit"><svg class="ic"><use href="#i-send"/></svg>Оповестить об изменении</button>
     </form>
-    <form method="post" action="/admin/events/{{ event.id }}/cancel"
-          data-confirm="Отменить мероприятие? Оно исчезнет из бота, а всем отслеживающим и подписчикам уйдёт рассылка об отмене.">
-      <button class="btn danger-solid" type="submit"><svg class="ic"><use href="#i-ban"/></svg>Отменить мероприятие…</button>
+    <form method="post" action="/admin/events/{{ event.id }}/notify-cancel"
+          data-confirm="Разослать уведомление об отмене всем, кто отслеживает событие или подписан на его вид спорта? Внимание: само событие при этом НЕ отменяется — отмену нужно отметить чекбоксом и сохранить форму выше.">
+      <button class="btn danger-solid" type="submit"><svg class="ic"><use href="#i-ban"/></svg>Оповестить об отмене</button>
     </form>
-    <span class="hint">Уведомления уходят тем, кто отслеживает событие, подписан на его вид спорта или на все события.</span>
-    {% else %}
-    <span class="status off"><i></i>мероприятие отменено</span>
-    <form method="post" action="/admin/events/{{ event.id }}/restore">
-      <button class="btn" type="submit"><svg class="ic"><use href="#i-check"/></svg>Снять отмену</button>
+    <span class="hint">Это только рассылки, состояние события они не меняют. Уходят тем, кто отслеживает событие, подписан на его вид спорта или на все события. Повторно один и тот же текст одному человеку не уйдёт.</span>
+  </div>
+  {% if event.is_cancelled %}
+  <div style="padding: 0 20px 16px;"><span class="status off"><i></i>в форме отмечено как отменённое — из бота скрыто</span></div>
+  {% endif %}
+</section>
+
+<section class="panel panel-danger" style="margin-top: 20px;">
+  <div class="panel-head"><svg class="ic"><use href="#i-trash"/></svg>Удаление</div>
+  <div style="padding: 16px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
+    <form method="post" action="/admin/events/{{ event.id }}/delete"
+          data-confirm="Удалить «{{ event.title }}» в корзину? Из бота оно исчезнет сразу. Через 14 дней событие будет стёрто окончательно. До этого его можно восстановить из корзины в общем списке.">
+      <button class="btn danger-solid" type="submit"><svg class="ic"><use href="#i-trash"/></svg>Удалить</button>
     </form>
-    <span class="hint">Повторной рассылки при возврате нет — после снятия отмены событие останется скрытым, опубликуй вручную.</span>
-    {% endif %}
+    <span class="hint">Сначала в корзину на 14 дней, потом удаляется насовсем. Если по событию уже были подписчики, имеет смысл сначала оповестить их об отмене.</span>
   </div>
 </section>
 {% endif %}

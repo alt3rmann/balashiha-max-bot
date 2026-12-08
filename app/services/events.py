@@ -16,21 +16,28 @@ _HEX_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{4,32}$")
 USER_REF_LEN = 8
 
 
-async def upsert_events(session: AsyncSession, events: list[EventIn], source: str = "google_sheets") -> tuple[int, int]:
-    """Insert new events / update existing by (source, external_id). Returns (created, updated)."""
+async def upsert_events(session: AsyncSession, events: list[EventIn], source: str = "google_sheets") -> tuple[int, int, list[uuid.UUID]]:
+    """Insert new events / update existing by (source, external_id).
+
+    Returns (created, updated, created_ids) — created_ids covers only rows
+    inserted in this run, the feed for new-event subscriber notifications."""
     created = updated = 0
+    created_ids: list[uuid.UUID] = []
     for ev in events:
         stmt = select(Event).where(Event.source == source, Event.external_id == ev.external_id)
         existing = (await session.execute(stmt)).scalar_one_or_none()
         if existing is None:
-            session.add(Event(source=source, **ev.model_dump()))
+            row = Event(source=source, **ev.model_dump())
+            session.add(row)
+            await session.flush()
+            created_ids.append(row.id)
             created += 1
         else:
             for field, value in ev.model_dump(exclude={"external_id"}).items():
                 setattr(existing, field, value)
             updated += 1
     await session.commit()
-    return created, updated
+    return created, updated, created_ids
 
 
 _AGE_RANGE_RE = re.compile(r"^\s*(\d{1,3})\s*[-–—]\s*(\d{1,3})\s*$")
@@ -103,7 +110,7 @@ async def list_events_filtered(
     starts_at <= end AND coalesce(ends_at, starts_at) >= start.
     `text` is a case-insensitive substring match on category OR title.
     """
-    stmt = select(Event).where(Event.is_active.is_(True), Event.is_cancelled.is_(False))
+    stmt = select(Event).where(Event.is_active.is_(True), Event.is_cancelled.is_(False), Event.deleted_at.is_(None))
     if category:
         stmt = stmt.where(Event.category == category)
     start = start or datetime.now(timezone.utc)
@@ -139,7 +146,7 @@ async def count_events_filtered(
     Used for the "page x/y" indicator; Python-side filtering is capped at
     FILTER_CANDIDATE_CAP so the reported total is a lower bound at worst.
     """
-    stmt = select(Event).where(Event.is_active.is_(True), Event.is_cancelled.is_(False))
+    stmt = select(Event).where(Event.is_active.is_(True), Event.is_cancelled.is_(False), Event.deleted_at.is_(None))
     if category:
         stmt = stmt.where(Event.category == category)
     start = start or datetime.now(timezone.utc)
@@ -172,7 +179,7 @@ async def list_categories(session: AsyncSession, limit: int = 20) -> list[str]:
     """Distinct non-null categories of active future-ish events, stable order."""
     stmt = (
         select(Event.category)
-        .where(Event.is_active.is_(True), Event.is_cancelled.is_(False), Event.category.is_not(None))
+        .where(Event.is_active.is_(True), Event.is_cancelled.is_(False), Event.deleted_at.is_(None), Event.category.is_not(None))
         .distinct()
         .order_by(Event.category)
         .limit(limit)

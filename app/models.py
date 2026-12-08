@@ -82,6 +82,9 @@ class Event(Base):
     # Cancelled events stay in the DB (people were notified) but never show
     # in the bot. Not overwritten by the importer — admin action only.
     is_cancelled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Soft delete: admin "Удалить" moves the event here first; bot queries and
+    # admin lists filter it out, a worker purges rows older than TRASH_DAYS.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
     __table_args__ = (UniqueConstraint("source", "external_id", name="uq_event_source_external"),)
@@ -162,3 +165,22 @@ class InboxEvent(Base):
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class NotificationLog(Base):
+    """Dedupe record for outbound subscription/broadcast notifications.
+
+    One row per (event, user, kind) so a re-import, a toggle cycle or a
+    retried batch can never spam the same person twice with the same notice.
+    """
+
+    __tablename__ = "notification_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("events.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
+    # kind: new / change / cancel
+    kind: Mapped[str] = mapped_column(String(20))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (UniqueConstraint("event_id", "user_id", "kind", name="uq_notify_event_user_kind"),)
