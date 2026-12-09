@@ -655,6 +655,18 @@ def _user_label(user) -> str:
     return name or f"id {user.max_user_id}"
 
 
+@router.get("/analytics", response_class=HTMLResponse)
+async def analytics_page(request: Request, days: int = 10, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .services.analytics import daily_stats, totals
+
+    days = days if days in (7, 10, 14, 30) else 10
+    stats = await daily_stats(session, days=days)
+    return templates.TemplateResponse(request, "analytics.html", _ctx(
+        request, stats=stats, t=totals(stats), days=days,
+    ))
+
+
 @router.get("/users", response_class=HTMLResponse)
 async def users_index(request: Request, page: int = 1, session: AsyncSession = Depends(get_session)):
     _require_admin(request)

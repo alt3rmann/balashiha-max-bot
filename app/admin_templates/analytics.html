@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Аналитика — Афиша Балашихи{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Аналитика бота</h1>
+    <p class="page-sub">Активность по дням (московское время), из журнала входящих обновлений.</p>
+  </div>
+  <div class="head-actions">
+    {% for n in [7, 10, 14, 30] %}
+    <a class="btn {{ '' if days == n else 'ghost' }}" href="/admin/analytics?days={{ n }}">{{ n }} дн.</a>
+    {% endfor %}
+  </div>
+</header>
+
+<section class="panel">
+  <div class="table-wrap">
+  <table class="events analytics">
+    <thead>
+      <tr>
+        <th>Дата</th>
+        <th data-tip="Разные пользователи, проявившие активность">Польз.</th>
+        <th data-tip="Первые запуски бота (/start)">Новых</th>
+        <th data-tip="Сессии: серии действий с перерывом не более 30 минут">Сессии</th>
+        <th data-tip="Активные, чьё самое первое обращение было раньше этого дня">Вернувш.</th>
+        <th data-tip="Все действия пользователей: клики, команды, тексты, запуски">Действия</th>
+        <th data-tip="Нажатия inline-кнопок">Кнопки</th>
+        <th data-tip="Свободные текстовые сообщения (не команды)">Тексты</th>
+        <th data-tip="Остановки бота пользователями">Стопы</th>
+        <th data-tip="Обновления, которые не удалось обработать">Ошибки</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in stats %}
+      <tr>
+        <td><strong>{{ s.date }}</strong></td>
+        <td>{{ s.users|length }}</td>
+        <td>{{ s.starts or "—" }}</td>
+        <td>{{ s.sessions or "—" }}</td>
+        <td>{{ s.returning or "—" }}</td>
+        <td>{{ s.actions or "—" }}</td>
+        <td>{{ s.clicks or "—" }}</td>
+        <td>{{ s.texts or "—" }}</td>
+        <td>{{ s.stops or "—" }}</td>
+        <td>{% if s.errors %}<span class="status off"><i></i>{{ s.errors }}</span>{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td><strong>Итого</strong></td>
+        <td><strong>{{ t.users }}</strong></td>
+        <td><strong>{{ t.starts }}</strong></td>
+        <td><strong>{{ t.sessions }}</strong></td>
+        <td><strong>{{ t.returning }}</strong></td>
+        <td><strong>{{ t.actions }}</strong></td>
+        <td><strong>{{ t.clicks }}</strong></td>
+        <td><strong>{{ t.texts }}</strong></td>
+        <td><strong>{{ t.stops }}</strong></td>
+        <td><strong>{{ t.errors }}</strong></td>
+      </tr>
+    </tfoot>
+  </table>
+  </div>
+  <p class="muted" style="margin: 12px 4px 0">
+    «Польз.» в итоге — уникальные за весь период (не сумма по дням); остальные колонки суммируются.
+    Сессия — серия действий с перерывом не более 30 минут. Данные существуют с момента запуска бота, истории до этого нет.
+  </p>
+</section>
+{% endblock %}
