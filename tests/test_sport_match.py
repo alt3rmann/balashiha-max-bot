@@ -129,3 +129,30 @@ async def test_slash_commands_not_treated_as_sport(session):
     await session.commit()
     text, att = await _handle_command(session, "/help", user)
     assert "Привет" in text or "афишу" in text or "Афиша" in text
+
+
+
+async def test_ambiguous_reply_buttons_are_valid_keyboard(session, seed_event):
+    """Regression: candidate buttons must be wrapped in the inline_keyboard
+    attachment envelope — a raw row list makes the MAX API reject the whole
+    message with a 400 and the user sees silence."""
+    from app.bot.handler import _handle_free_text
+    from app.models import User
+    from app.schemas import EventIn
+    from app import services
+    from datetime import datetime, timedelta, timezone
+
+    user = User(max_user_id=45, first_name="Тест")
+    session.add(user)
+    await session.commit()
+    await services.upsert_events(session, [EventIn(
+        external_id="mf-1", title="Мини-футбол на площадке", category="мини-футбол",
+        starts_at=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+    )])
+
+    text, att = await _handle_free_text(session, "футбол", user)
+    assert att is not None, "expected candidate buttons"
+    assert att[0].get("type") == "inline_keyboard", f"bad attachment shape: {att}"
+    buttons = att[0]["payload"]["buttons"]
+    labels = [b["text"] for row in buttons for b in row]
+    assert any("мини-футбол" in lbl for lbl in labels)

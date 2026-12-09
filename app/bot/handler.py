@@ -181,13 +181,16 @@ async def _handle_free_text(session: AsyncSession, text: str, user) -> tuple[str
 
     cands = [c for c in candidates(text, categories_all) if c.category in filter_cats]
     if cands:
-        rows = []
+        btn_rows = []
         for c in cands:
             idx = filter_cats.index(c.category)
-            rows.append([ui.cb(f"🏷 {c.category[:28]}", ui.FilterState(cat=idx).list_payload(0))])
-        rows.append([ui.cb("🏠 Меню", "menu")])
+            btn_rows.append([ui.cb(f"🏷 {c.category[:28]}", ui.FilterState(cat=idx).list_payload(0))])
+        btn_rows.append([ui.cb("🏠 Меню", "menu")])
         names = " или ".join(f"«{c.category}»" for c in cands)
-        return f"Не совсем понял 🤔 Ты про {names}? Тогда жми кнопку. Если нет — просто уточни текстом.", rows
+        return (
+            f"Не совсем понял 🤔 Ты про {names}? Тогда жми кнопку. Если нет — просто уточни текстом.",
+            ui.keyboard(*btn_rows),
+        )
 
     # no sport detected: treat as title/location search (existing behaviour)
     rtext, att = await _events_screen(session, user=user, text_query=text)
