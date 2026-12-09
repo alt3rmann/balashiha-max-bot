@@ -157,6 +157,43 @@ async def _subs_screen(session: AsyncSession, user):
     return ui.subscriptions_menu(categories, subs)
 
 
+def _cat_index(categories: list[str], category: str) -> int:
+    """FilterState works with indexes into the filter categories list."""
+    try:
+        return categories.index(category)
+    except ValueError:
+        return -1
+
+
+async def _handle_free_text(session: AsyncSession, text: str, user) -> tuple[str, list | None]:
+    """Free-form user text: try sport recognition first, fall back to plain
+    title search, and when recognition is unsure offer candidate buttons."""
+    from ..services.sport_match import candidates, match_sport
+
+    categories_all = await services.list_categories(session)
+    filter_cats = categories_all[: ui.MAX_FILTER_CATEGORIES]
+
+    match = match_sport(text, categories_all)
+    if match is not None and match.category in filter_cats:
+        state = ui.FilterState(cat=filter_cats.index(match.category))
+        rtext, att = await _events_screen(session, state, user=user)
+        return f"Понял: «{match.category}» 🏷\n\n" + rtext, att
+
+    cands = [c for c in candidates(text, categories_all) if c.category in filter_cats]
+    if cands:
+        rows = []
+        for c in cands:
+            idx = filter_cats.index(c.category)
+            rows.append([ui.cb(f"🏷 {c.category[:28]}", ui.FilterState(cat=idx).list_payload(0))])
+        rows.append([ui.cb("🏠 Меню", "menu")])
+        names = " или ".join(f"«{c.category}»" for c in cands)
+        return f"Не совсем понял 🤔 Ты про {names}? Тогда жми кнопку. Если нет — просто уточни текстом.", rows
+
+    # no sport detected: treat as title/location search (existing behaviour)
+    rtext, att = await _events_screen(session, user=user, text_query=text)
+    return rtext, att
+
+
 async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, list | None]:
     """Text commands — kept working, now returning (text, attachments)."""
     parts = text.split(maxsplit=1)
@@ -185,6 +222,8 @@ async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, 
             await services.add_error_report(session, user, arg)
             return "Спасибо, отчёт отправлен ✅", None
         return "Напиши сообщение вида: /report <что не так>", None
+    if not text.strip().startswith("/"):
+        return await _handle_free_text(session, text, user)
     return "Не понял команду. Кнопка «❓ Помощь» в меню подскажет, что я умею.", ui.main_menu()[1]
 
 
