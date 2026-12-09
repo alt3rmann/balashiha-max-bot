@@ -30,6 +30,16 @@ def fmt_msk(dt: datetime) -> str:
     return dt.astimezone(MSK).strftime("%d.%m.%Y в %H:%M")
 
 
+def _event_cats(event: Event) -> list[str]:
+    """Categories of an event for subscription matching: the category itself
+    plus each part of a comma-joined compound ('мини-футбол, хоккей' matches
+    subscribers of 'мини-футбол' and of 'хоккей')."""
+    if not event.category:
+        return []
+    parts = [p.strip() for p in event.category.split(",") if p.strip()]
+    return list(dict.fromkeys([event.category.strip(), *parts]))
+
+
 async def already_notified(session: AsyncSession, event_id, user_id, kind: str) -> bool:
     row = (await session.execute(
         select(NotificationLog).where(
@@ -55,7 +65,7 @@ async def event_audience(session: AsyncSession, event: Event) -> list[User]:
     uid_rows.update(r[0] for r in favs.all())
     from sqlalchemy import or_
     if event.category:
-        cat_clause = or_(Subscription.category.is_(None), Subscription.category == event.category)
+        cat_clause = or_(Subscription.category.is_(None), Subscription.category.in_(_event_cats(event)))
     else:
         cat_clause = Subscription.category.is_(None)
     subs = await session.execute(
@@ -75,7 +85,7 @@ async def new_event_audience(session: AsyncSession, event: Event) -> list[User]:
     event. Trackers are irrelevant: the event has just appeared."""
     from sqlalchemy import or_
     if event.category:
-        cat_clause = or_(Subscription.category.is_(None), Subscription.category == event.category)
+        cat_clause = or_(Subscription.category.is_(None), Subscription.category.in_(_event_cats(event)))
     else:
         cat_clause = Subscription.category.is_(None)
     subs = await session.execute(

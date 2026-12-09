@@ -156,3 +156,104 @@ async def test_ambiguous_reply_buttons_are_valid_keyboard(session, seed_event):
     buttons = att[0]["payload"]["buttons"]
     labels = [b["text"] for row in buttons for b in row]
     assert any("мини-футбол" in lbl for lbl in labels)
+
+
+
+# ---------- missing-sport honesty flow ----------
+
+
+def test_recognize_any_independent_of_db():
+    from app.services.sport_match import recognize_any
+    # футбол есть в словаре, даже если в афише его нет
+    assert recognize_any("футбол") == "футбол"
+    assert recognize_any("хочу на футбол") == "футбол"
+    assert recognize_any("как дела") is None
+
+
+async def test_missing_sport_offers_subscription_not_substitute(session, seed_event):
+    """'футбол' with only мини-футбол in the DB must honestly say there are
+    no football events, offer a football subscription — and only then show
+    мини-футбол as a labelled alternative, never as 'the answer'."""
+    from app.bot.handler import _handle_free_text
+    from app.models import User
+    from app.schemas import EventIn
+    from app import services
+    from datetime import datetime, timedelta, timezone
+
+    user = User(max_user_id=46, first_name="Тест")
+    session.add(user)
+    await session.commit()
+    await services.upsert_events(session, [EventIn(
+        external_id="mf-1", title="Мини-футбол для всех", category="мини-футбол",
+        starts_at=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+    )])
+
+    text, att = await _handle_free_text(session, "футбол", user)
+    assert "пока нет" in text
+    assert "футбол" in text
+    buttons = att[0]["payload"]["buttons"]
+    payloads = [b["payload"] for row in buttons for b in row]
+    labels = [b["text"] for row in buttons for b in row]
+    # subscribe-to-football button present
+    assert any(p.startswith("sub:any:футбол") for p in payloads)
+    # мини-футбол offered only as alternative, after the honest message
+    assert any("мини-футбол" in lbl for lbl in labels)
+    assert "Похожее" in text
+
+
+async def test_subscribe_any_callback(session, seed_event):
+    from app.bot.handler import _callback_reply
+    from app.models import User
+    from app import services
+
+    user = User(max_user_id=47, first_name="Тест")
+    session.add(user)
+    await session.commit()
+
+    note, msg, att = await _callback_reply(session, {"payload": "sub:any:футбол"}, user)
+    assert "футбол" in (note or "")
+    subs = await services.list_subscriptions(session, user)
+    assert any(s.category == "футбол" for s in subs)
+
+
+async def test_already_subscribed_missing_sport_no_dup_button(session, seed_event):
+    from app.bot.handler import _handle_free_text
+    from app.models import User
+    from app import services
+
+    user = User(max_user_id=48, first_name="Тест")
+    session.add(user)
+    await session.commit()
+    await services.add_subscription(session, user, "футбол")
+
+    text, att = await _handle_free_text(session, "футбол", user)
+    assert "уже подписан" in text
+    buttons = att[0]["payload"]["buttons"]
+    payloads = [b["payload"] for row in buttons for b in row]
+    assert not any(p.startswith("sub:any:") for p in payloads)
+
+
+
+async def test_compound_category_event_reaches_part_subscriber(session):
+    """Subscriber of 'хоккей' must be notified about an event categorized
+    'мини-футбол, хоккей' — comma-joined categories match by any part."""
+    from app.models import User
+    from app.schemas import EventIn
+    from app import services
+    from app.services.broadcast import new_event_audience
+    from sqlalchemy import select
+    from app.models import Event
+    from datetime import datetime, timedelta, timezone
+
+    user = User(max_user_id=49, first_name="Тест")
+    session.add(user)
+    await session.commit()
+    await services.add_subscription(session, user, "хоккей")
+
+    await services.upsert_events(session, [EventIn(
+        external_id="combo-1", title="Спартакиада", category="мини-футбол, хоккей",
+        starts_at=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+    )])
+    ev = (await session.execute(select(Event).where(Event.external_id == "combo-1"))).scalar_one()
+    audience = await new_event_audience(session, ev)
+    assert user.id in [u.id for u in audience]

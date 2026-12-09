@@ -166,6 +166,33 @@ def _category_variants(category: str) -> list[str]:
     return parts or [category]
 
 
+def recognize_any(text: str) -> str | None:
+    """Recognize a sport the user means even if it is absent from the DB.
+
+    Uses the alias map + fuzzy against alias keys only (not DB categories),
+    so 'футбол' is recognized as football even when the afisha only has
+    мини-футбол. Returns the canonical alias target, or None."""
+    norm = normalize_text(text)
+    if not norm:
+        return None
+    best: tuple[str, float] | None = None
+    for alias, canon in SPORT_ALIASES.items():
+        anorm = alias.lower().replace("ё", "е")
+        score = 0.0
+        if norm == anorm:
+            score = 100.0
+        elif len(anorm) >= 3 and re.search(rf"(?<!\w){re.escape(anorm)}(?!\w)", norm):
+            score = 97.0
+        elif len(anorm) >= 3:
+            score = max(
+                fuzz.ratio(norm, anorm),
+                max((fuzz.ratio(tok, anorm) for tok in norm.split() if len(tok) >= 3), default=0.0),
+            )
+        if score >= FUZZY_STRONG and (best is None or score > best[1]):
+            best = (canon, score)
+    return normalize_category(best[0]) if best else None
+
+
 def match_sport(text: str, categories: list[str]) -> SportMatch | None:
     """Best confident match or None. Confident = exact/normalized hit or a
     fuzzy score >= FUZZY_STRONG with a clear margin."""

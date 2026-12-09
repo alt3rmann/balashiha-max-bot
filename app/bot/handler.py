@@ -166,19 +166,52 @@ def _cat_index(categories: list[str], category: str) -> int:
 
 
 async def _handle_free_text(session: AsyncSession, text: str, user) -> tuple[str, list | None]:
-    """Free-form user text: try sport recognition first, fall back to plain
-    title search, and when recognition is unsure offer candidate buttons."""
-    from ..services.sport_match import candidates, match_sport
+    """Free-form user text: recognize the intended sport (even when the
+    afisha has no such category), or fall back to plain title search.
+
+    Key UX rule: never pretend a neighbouring sport IS what the user asked
+    for. 'футбол' with only мини-футбол in the DB means an honest
+    'football events: none yet' + a subscribe button for football itself
+    + мини-футбол as a clearly-labelled alternative."""
+    from ..services.sport_match import candidates, match_sport, recognize_any
 
     categories_all = await services.list_categories(session)
     filter_cats = categories_all[: ui.MAX_FILTER_CATEGORIES]
 
+    # 1. confident hit on an existing category -> filtered afisha at once
     match = match_sport(text, categories_all)
     if match is not None and match.category in filter_cats:
         state = ui.FilterState(cat=filter_cats.index(match.category))
         rtext, att = await _events_screen(session, state, user=user)
         return f"Понял: «{match.category}» 🏷\n\n" + rtext, att
 
+    # 2. recognized sport with no exact category in the DB -> honest answer
+    known = recognize_any(text)
+    subs = await services.list_subscriptions(session, user)
+    subbed = {s.category for s in subs}
+    if known and known not in categories_all:
+        btn_rows = []
+        if known in subbed:
+            lines = [
+                f"Событий по «{known}» пока нет в афише — но ты уже подписан,",
+                "как только появятся, сразу пришлю сообщение 🔔",
+            ]
+        else:
+            lines = [
+                f"Событий по «{known}» пока нет в афише.",
+                "Могу прислать сообщение, как только появятся:",
+            ]
+            btn_rows.append([ui.cb(f"🔔 Сообщить, когда появится «{known[:20]}»", f"sub:any:{known[:40]}")])
+        neighbours = [c for c in candidates(text, categories_all) if c.category in filter_cats and c.category != known]
+        if neighbours:
+            lines.append("\nПохожее из того, что есть:")
+            for c in neighbours[:2]:
+                idx = filter_cats.index(c.category)
+                btn_rows.append([ui.cb(f"🏷 {c.category[:28]}", ui.FilterState(cat=idx).list_payload(0))])
+        btn_rows.append([ui.cb("🏠 Меню", "menu")])
+        return "\n".join(lines), ui.keyboard(*btn_rows)
+
+    # 3. unsure between existing categories -> candidate buttons
     cands = [c for c in candidates(text, categories_all) if c.category in filter_cats]
     if cands:
         btn_rows = []
@@ -192,7 +225,7 @@ async def _handle_free_text(session: AsyncSession, text: str, user) -> tuple[str
             ui.keyboard(*btn_rows),
         )
 
-    # no sport detected: treat as title/location search (existing behaviour)
+    # 4. no sport detected: plain title/location search
     rtext, att = await _events_screen(session, user=user, text_query=text)
     return rtext, att
 
@@ -343,6 +376,13 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             await services.add_subscription(session, user, cat)
             text, att = await _subs_screen(session, user)
             return f"Подписан на «{cat}» 🔔", text, att
+        return "Категория не найдена.", None, None
+
+    if action == "sub:any":
+        cat = (arg or "").strip()
+        if cat:
+            await services.add_subscription(session, user, cat)
+            return f"Готово 🔔 Сообщу, когда появятся события по «{cat}».", None, None
         return "Категория не найдена.", None, None
 
     logger.info("unknown callback payload: %r", callback.get("payload"))
