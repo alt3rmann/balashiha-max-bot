@@ -1,22 +1,21 @@
-"""Daily bot usage analytics, aggregated from the durable inbox log.
+"""Bot usage analytics: daily aggregation + persistent mart.
 
-Every inbound MAX update is stored in inbox_events with its full payload, so
-the inbox doubles as an activity journal. We group rows by Moscow-local day
-and classify each update: bot_started (new user), message_callback (button
-tap), message_created with a command vs free text, errors (rows that ever
-failed processing).
+Raw material is the durable inbox log (every inbound MAX update with its full
+payload). The worker periodically recomputes recent days into analytics_daily
+— the admin page reads only that mart, so usage growth never slows the page
+down. The mart stores per-day user id lists (JSON) so period-unique counts
+and returning-user logic stay correct across multi-day windows.
 
 Metric definitions mirror the reference report:
   unique users   — distinct sender ids active that day
   new starts     — bot_started events (a user launching the bot fresh)
-  sessions       — distinct (user, day) pairs with a 30-minute inactivity gap
-                   splitting separate sessions of the same user
+  sessions       — series of actions with a 30-minute inactivity gap
   returning      — active users whose first-ever activity predates that day
   actions        — user-initiated updates (callbacks + user messages + starts)
   button clicks  — message_callback count
   text questions — message_created rows that are not slash commands
   bot stops      — bot_stopped updates, if MAX ever emits them
-  errors         — rows with attempts > 0 and no successful processing
+  errors         — rows that failed processing and never succeeded
 """
 
 import json
@@ -27,17 +26,22 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import InboxEvent
 from ..config import settings
+from ..models import AnalyticsDaily, InboxEvent
 
 MSK = ZoneInfo("Europe/Moscow")
 SESSION_GAP = timedelta(minutes=30)
 
+# worker recompute window: today + yesterday, since today's events keep
+# arriving and yesterday straddles the midnight boundary. Older rows are
+# immutable (inbox rows never change retroactively).
+RECOMPUTE_DAYS = 2
+
 
 @dataclass
-class DayStat:
-    date: str  # dd.mm
-    iso: str
+class DayAcc:
+    """Accumulator for one MSK day while scanning inbox rows."""
+
     users: set[int] = field(default_factory=set)
     starts: int = 0
     actions: int = 0
@@ -45,10 +49,7 @@ class DayStat:
     texts: int = 0
     stops: int = 0
     errors: int = 0
-    sessions: int = 0
-    returning: int = 0
-    # internal: per-user ordered timestamps for session counting
-    _touches: dict[int, list[datetime]] = field(default_factory=dict)
+    touches: dict[int, list[datetime]] = field(default_factory=dict)
 
 
 def _sender_id(payload: dict) -> int | None:
@@ -92,92 +93,165 @@ def classify(row: InboxEvent) -> tuple[int | None, str]:
     return uid, "other"
 
 
-async def daily_stats(session: AsyncSession, days: int = 10) -> list[DayStat]:
-    """Per-day stats for the last `days` calendar days (MSK), newest first."""
-    now_msk = datetime.now(MSK)
-    today = now_msk.date()
-    start_day = today - timedelta(days=days - 1)
-    start_utc = datetime(start_day.year, start_day.month, start_day.day, tzinfo=MSK).astimezone(timezone.utc)
-
-    rows = (
-        (await session.execute(select(InboxEvent).order_by(InboxEvent.received_at)))
-        .scalars()
-        .all()
-    )
-
-    buckets: dict[str, DayStat] = {}
-    for i in range(days):
-        d = start_day + timedelta(days=i)
-        iso = d.isoformat()
-        buckets[iso] = DayStat(date=d.strftime("%d.%m"), iso=iso)
-
+def scan_inbox(rows: list[InboxEvent]) -> tuple[dict[str, DayAcc], dict[int, datetime]]:
+    """Group inbox rows into per-day accumulators + first-ever-seen per user."""
+    days: dict[str, DayAcc] = {}
     first_seen: dict[int, datetime] = {}
-    for row in rows:
-        uid, _kind = classify(row)
-        if uid is not None:
-            ts = row.received_at
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            if uid not in first_seen or ts < first_seen[uid]:
-                first_seen[uid] = ts
 
     for row in rows:
+        uid, kind = classify(row)
         ts = row.received_at
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
-        if ts < start_utc:
-            continue
         iso = ts.astimezone(MSK).date().isoformat()
-        st = buckets.get(iso)
-        if st is None:
-            continue
-        uid, kind = classify(row)
+        acc = days.setdefault(iso, DayAcc())
+
         if row.last_error and not row.processed_at:
-            st.errors += 1
+            acc.errors += 1
         if uid is None:
             continue
-        st.users.add(uid)
-        st._touches.setdefault(uid, []).append(ts)
+
+        if uid not in first_seen or ts < first_seen[uid]:
+            first_seen[uid] = ts
+
+        acc.users.add(uid)
+        acc.touches.setdefault(uid, []).append(ts)
         if kind in ("click", "text", "command"):
-            st.actions += 1
+            acc.actions += 1
         if kind == "start":
-            st.starts += 1
-            st.actions += 1
+            acc.starts += 1
+            acc.actions += 1
         elif kind == "click":
-            st.clicks += 1
+            acc.clicks += 1
         elif kind == "text":
-            st.texts += 1
+            acc.texts += 1
         elif kind == "stop":
-            st.stops += 1
+            acc.stops += 1
 
-    for st in buckets.values():
-        day_start_msk = datetime.strptime(st.iso, "%Y-%m-%d").replace(tzinfo=MSK)
-        for uid, touches in st._touches.items():
-            touches.sort()
-            sessions = 1
-            for prev, cur in zip(touches, touches[1:]):
-                if cur - prev > SESSION_GAP:
-                    sessions += 1
-            st.sessions += sessions
-            first = first_seen.get(uid)
-            if first is not None and first.astimezone(MSK).date() < day_start_msk.date():
-                st.returning += 1
-
-    return [buckets[iso] for iso in sorted(buckets, reverse=True)]
+    return days, first_seen
 
 
-def totals(stats: list[DayStat]) -> dict:
+def count_sessions(touches: dict[int, list[datetime]]) -> int:
+    total = 0
+    for times in touches.values():
+        if not times:
+            continue
+        times.sort()
+        sessions = 1
+        for prev, cur in zip(times, times[1:]):
+            if cur - prev > SESSION_GAP:
+                sessions += 1
+        total += sessions
+    return total
+
+
+async def compute_day(session: AsyncSession, iso_date: str) -> AnalyticsDaily:
+    """Recompute one MSK day from the inbox and upsert the mart row."""
+    rows = list((await session.execute(select(InboxEvent))).scalars())
+    days, first_seen = scan_inbox(rows)
+    acc = days.get(iso_date, DayAcc())
+
+    day_start = datetime.strptime(iso_date, "%Y-%m-%d").date()
+    returning = sum(
+        1 for uid in acc.users
+        if uid in first_seen and first_seen[uid].astimezone(MSK).date() < day_start
+    )
+
+    row = (await session.execute(
+        select(AnalyticsDaily).where(AnalyticsDaily.date == iso_date)
+    )).scalar_one_or_none()
+    if row is None:
+        row = AnalyticsDaily(date=iso_date)
+        session.add(row)
+    row.users_count = len(acc.users)
+    row.starts = acc.starts
+    row.sessions = count_sessions(acc.touches)
+    row.returning_users = returning
+    row.actions = acc.actions
+    row.clicks = acc.clicks
+    row.texts = acc.texts
+    row.stops = acc.stops
+    row.errors = acc.errors
+    row.user_ids = json.dumps(sorted(acc.users))
+    row.computed_at = datetime.now(timezone.utc)
+    await session.commit()
+    return row
+
+
+async def recompute_recent(session: AsyncSession, days: int = RECOMPUTE_DAYS) -> list[str]:
+    """Refresh the mart for the trailing window (today backwards)."""
+    today = datetime.now(MSK).date()
+    updated = []
+    for i in range(days):
+        iso = (today - timedelta(days=i)).isoformat()
+        await compute_day(session, iso)
+        updated.append(iso)
+    return updated
+
+
+async def backfill(session: AsyncSession) -> int:
+    """First-run fill: compute every day present in the inbox. Returns count."""
+    rows = list((await session.execute(select(InboxEvent))).scalars())
+    if not rows:
+        return 0
+    days, _ = scan_inbox(rows)
+    existing = set((await session.execute(select(AnalyticsDaily.date))).scalars())
+    filled = 0
+    isos = sorted(set(days) | {datetime.now(MSK).date().isoformat()})
+    for iso in isos:
+        if iso not in existing:
+            await compute_day(session, iso)
+            filled += 1
+    return filled
+
+
+# ---------- reading the mart (what the admin page uses) ----------
+
+
+@dataclass
+class DayStat:
+    date: str  # dd.mm
+    iso: str
+    users_count: int
+    starts: int
+    sessions: int
+    returning: int
+    actions: int
+    clicks: int
+    texts: int
+    stops: int
+    errors: int
+
+
+async def read_stats(session: AsyncSession, days: int = 10) -> tuple[list[DayStat], dict]:
+    """Read the mart for the trailing `days` window, newest day first.
+
+    Returns (per-day rows, totals). Period-unique users come from the stored
+    id lists; every other column sums.
+    """
+    today = datetime.now(MSK).date()
+    start = (today - timedelta(days=days - 1)).isoformat()
+    rows = list((await session.execute(
+        select(AnalyticsDaily).where(AnalyticsDaily.date >= start).order_by(AnalyticsDaily.date.desc())
+    )).scalars())
+
+    stats: list[DayStat] = []
     all_users: set[int] = set()
-    for st in stats:
-        all_users |= st.users
-    return {
-        "users": len(all_users),
-        "starts": sum(s.starts for s in stats),
-        "sessions": sum(s.sessions for s in stats),
-        "returning": sum(s.returning for s in stats),
-        "actions": sum(s.actions for s in stats),
-        "clicks": sum(s.clicks for s in stats),
-        "texts": sum(s.texts for s in stats),
-        "stops": sum(s.stops for s in stats),
-        "errors": sum(s.errors for s in stats),
-    }
+    tot = dict.fromkeys(("users", "starts", "sessions", "returning", "actions", "clicks", "texts", "stops", "errors"), 0)
+    for r in rows:
+        d = datetime.strptime(r.date, "%Y-%m-%d").date()
+        stats.append(DayStat(
+            date=d.strftime("%d.%m"), iso=r.date,
+            users_count=r.users_count, starts=r.starts, sessions=r.sessions,
+            returning=r.returning_users, actions=r.actions, clicks=r.clicks,
+            texts=r.texts, stops=r.stops, errors=r.errors,
+        ))
+        try:
+            all_users |= set(json.loads(r.user_ids or "[]"))
+        except ValueError:
+            pass
+        for key in ("starts", "sessions", "actions", "clicks", "texts", "stops", "errors"):
+            tot[key] += getattr(r, key)
+        tot["returning"] += r.returning_users
+    tot["users"] = len(all_users)
+    return stats, tot

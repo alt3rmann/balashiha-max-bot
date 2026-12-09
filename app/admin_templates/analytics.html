@@ -34,7 +34,7 @@
       {% for s in stats %}
       <tr>
         <td><strong>{{ s.date }}</strong></td>
-        <td>{{ s.users|length }}</td>
+        <td>{{ s.users_count }}</td>
         <td>{{ s.starts or "—" }}</td>
         <td>{{ s.sessions or "—" }}</td>
         <td>{{ s.returning or "—" }}</td>

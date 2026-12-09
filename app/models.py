@@ -167,6 +167,30 @@ class InboxEvent(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class AnalyticsDaily(Base):
+    """Precomputed per-day bot usage stats (the analytics mart).
+
+    Recalculated by the worker for recent days; the admin page reads only
+    this table, never the raw inbox. user_ids keeps the distinct senders of
+    the day so period-unique counts and returning-user logic stay correct.
+    """
+
+    __tablename__ = "analytics_daily"
+
+    date: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD, MSK
+    users_count: Mapped[int] = mapped_column(Integer, default=0)
+    starts: Mapped[int] = mapped_column(Integer, default=0)
+    sessions: Mapped[int] = mapped_column(Integer, default=0)
+    returning_users: Mapped[int] = mapped_column(Integer, default=0)
+    actions: Mapped[int] = mapped_column(Integer, default=0)
+    clicks: Mapped[int] = mapped_column(Integer, default=0)
+    texts: Mapped[int] = mapped_column(Integer, default=0)
+    stops: Mapped[int] = mapped_column(Integer, default=0)
+    errors: Mapped[int] = mapped_column(Integer, default=0)
+    user_ids: Mapped[str] = mapped_column(Text, default="[]")  # JSON array of max user ids
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class NotificationLog(Base):
     """Dedupe record for outbound subscription/broadcast notifications.
 

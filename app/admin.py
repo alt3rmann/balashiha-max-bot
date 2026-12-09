@@ -658,12 +658,12 @@ def _user_label(user) -> str:
 @router.get("/analytics", response_class=HTMLResponse)
 async def analytics_page(request: Request, days: int = 10, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
-    from .services.analytics import daily_stats, totals
+    from .services.analytics import read_stats
 
     days = days if days in (7, 10, 14, 30) else 10
-    stats = await daily_stats(session, days=days)
+    stats, tot = await read_stats(session, days=days)
     return templates.TemplateResponse(request, "analytics.html", _ctx(
-        request, stats=stats, t=totals(stats), days=days,
+        request, stats=stats, t=tot, days=days,
     ))
 
 

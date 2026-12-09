@@ -132,6 +132,47 @@ async def deliver_due_reminders(client: MaxApiClient) -> None:
             await mark_sent(session, reminder)
 
 
+INBOX_RETENTION_DAYS = 183  # ~6 months
+
+
+async def purge_inbox() -> None:
+    """Delete processed inbox rows older than the retention window.
+
+    The inbox doubles as the analytics raw log; everything it feeds is
+    already aggregated into analytics_daily long before 6 months pass, so
+    dropping raw rows loses no reportable information.
+    """
+    from sqlalchemy import delete
+    from app.models import InboxEvent
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=INBOX_RETENTION_DAYS)
+    async with SessionLocal() as session:
+        result = await session.execute(
+            delete(InboxEvent).where(
+                InboxEvent.received_at < cutoff,
+                InboxEvent.processed_at.is_not(None),
+            )
+        )
+        await session.commit()
+        if result.rowcount:
+            logger.info("inbox retention: %d rows older than %d days deleted", result.rowcount, INBOX_RETENTION_DAYS)
+
+
+async def refresh_analytics(backfill_done: bool) -> bool:
+    """Recompute recent days into the analytics mart; backfill on first pass."""
+    from app.services.analytics import backfill, recompute_recent
+
+    async with SessionLocal() as session:
+        if not backfill_done:
+            filled = await backfill(session)
+            if filled:
+                logger.info("analytics backfill: %d days computed", filled)
+            backfill_done = True
+        updated = await recompute_recent(session)
+    logger.info("analytics refreshed: %s", ", ".join(sorted(updated)))
+    return backfill_done
+
+
 async def drain_inbox(client: MaxApiClient) -> None:
     """Retryable inbox pass: webhook stores updates durably, worker finishes
     anything the background task couldn't (handler error, restart, etc.)."""
@@ -145,6 +186,8 @@ async def main() -> None:
     await init_db()
     client = MaxApiClient()
     await import_once(client)
+    analytics_backfilled = False
+    last_slow_pass = -3600.0  # first loop iteration runs the slow lane at once
     while True:
         await asyncio.sleep(settings.reminder_poll_seconds)
         try:
@@ -152,6 +195,12 @@ async def main() -> None:
             await deliver_due_reminders(client)
             await import_once(client)
             await purge_trash()
+            # slow lane, once an hour: mart recompute + inbox retention
+            now = asyncio.get_event_loop().time()
+            if now - last_slow_pass >= 3600:
+                last_slow_pass = now
+                analytics_backfilled = await refresh_analytics(analytics_backfilled)
+                await purge_inbox()
         except Exception:
             logger.exception("worker cycle failed")
 
