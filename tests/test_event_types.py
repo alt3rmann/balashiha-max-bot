@@ -197,3 +197,47 @@ async def test_edit_without_type_fields_keeps_classification(client, session, ad
     assert (ev.event_type, ev.block, ev.format) == ("mass", "ice", "личный")
 
 
+# ---------------- 2.3 query filters ----------------
+
+async def _seed_mixed(session):
+    session.add_all([
+        _ev("c1"),
+        _ev("c2", days=3),
+        _ev("m-parks", event_type="mass", block="parks"),
+        _ev("m-ice", event_type="mass", block="ice"),
+        _ev("m-none", event_type="mass"),
+    ])
+    await session.commit()
+
+
+async def test_filter_by_event_type(session):
+    from app.services import count_events_filtered, list_events_filtered
+
+    await _seed_mixed(session)
+    comp = await list_events_filtered(session, event_type="competition")
+    assert {e.external_id for e in comp} == {"c1", "c2"}
+    assert await count_events_filtered(session, event_type="competition") == 2
+    mass = await list_events_filtered(session, event_type="mass")
+    assert {e.external_id for e in mass} == {"m-parks", "m-ice", "m-none"}
+    assert await count_events_filtered(session, event_type="mass") == 3
+
+
+async def test_filter_by_block(session):
+    from app.services import count_events_filtered, list_events_filtered
+
+    await _seed_mixed(session)
+    got = await list_events_filtered(session, event_type="mass", block="ice")
+    assert [e.external_id for e in got] == ["m-ice"]
+    assert await count_events_filtered(session, block="parks") == 1
+    # block filter also works with the python-side (text/age) path
+    got = await list_events_filtered(session, block="parks", text="T-m")
+    assert [e.external_id for e in got] == ["m-parks"]
+    assert await count_events_filtered(session, block="parks", text="T-m") == 1
+
+
+async def test_no_type_filter_unchanged(session):
+    from app.services import count_events_filtered, list_events_filtered
+
+    await _seed_mixed(session)
+    assert len(await list_events_filtered(session)) == 5
+    assert await count_events_filtered(session) == 5

@@ -210,6 +210,15 @@ def _text_matches(ev: Event, needle: str | None) -> bool:
     return needle.lower() in hay
 
 
+def _classification_clause(stmt, event_type: str | None, block: str | None):
+    """Optional event_type / block narrowing shared by list/count."""
+    if event_type:
+        stmt = stmt.where(Event.event_type == event_type)
+    if block:
+        stmt = stmt.where(Event.block == block)
+    return stmt
+
+
 async def list_events_filtered(
     session: AsyncSession,
     *,
@@ -219,6 +228,8 @@ async def list_events_filtered(
     end: datetime | None = None,
     age_min: int | None = None,
     age_max: int | None = None,
+    event_type: str | None = None,
+    block: str | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> list[Event]:
@@ -227,10 +238,12 @@ async def list_events_filtered(
     An event matches the [start, end] window when it overlaps it:
     starts_at <= end AND coalesce(ends_at, starts_at) >= start.
     `text` is a case-insensitive substring match on category OR title.
+    `event_type` / `block` narrow to one branch of the bot (None = all).
     """
     stmt = select(Event).where(*visible_events_clause())
     if category:
         stmt = stmt.where(Event.category == category)
+    stmt = _classification_clause(stmt, event_type, block)
     start = start or datetime.now(timezone.utc)
     stmt = stmt.where(func.coalesce(Event.ends_at, Event.starts_at) >= start)
     if end is not None:
@@ -258,6 +271,8 @@ async def count_events_filtered(
     end: datetime | None = None,
     age_min: int | None = None,
     age_max: int | None = None,
+    event_type: str | None = None,
+    block: str | None = None,
 ) -> int:
     """Total match count for the same filter args as list_events_filtered.
 
@@ -267,6 +282,7 @@ async def count_events_filtered(
     stmt = select(Event).where(*visible_events_clause())
     if category:
         stmt = stmt.where(Event.category == category)
+    stmt = _classification_clause(stmt, event_type, block)
     start = start or datetime.now(timezone.utc)
     stmt = stmt.where(func.coalesce(Event.ends_at, Event.starts_at) >= start)
     if end is not None:
