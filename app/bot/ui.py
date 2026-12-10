@@ -77,11 +77,15 @@ TEXT_LIMIT = 3900  # keep margin under the 4000-char API limit
 
 # ---------- event filter state ----------
 
-# per codes: t today, d tomorrow, w week, m month, a all
-PERIOD_CODES = ("t", "d", "w", "m", "a")
-PERIOD_LABELS = {"t": "сегодня", "d": "завтра", "w": "неделя", "m": "месяц", "a": "всё"}
+# per codes: t today, d tomorrow, w week, m month, we weekend (nearest Sat+Sun), a all
+PERIOD_CODES = ("t", "d", "w", "we", "m", "a")
+PERIOD_LABELS = {
+    "t": "сегодня", "d": "завтра", "w": "неделя",
+    "we": "выходные", "m": "месяц", "a": "всё",
+}
 PERIOD_BUTTONS = [
-    ("Сегодня", "t"), ("Завтра", "d"), ("Неделя", "w"), ("Месяц", "m"), ("Всё", "a"),
+    ("Сегодня", "t"), ("Завтра", "d"), ("Выходные", "we"),
+    ("Неделя", "w"), ("Месяц", "m"), ("Всё", "a"),
 ]
 # age codes: k kids, t teens, a adults, s seniors, x any
 AGE_CODES = ("k", "t", "a", "s", "x")
@@ -198,6 +202,18 @@ def period_bounds(per: str, now: datetime | None = None) -> tuple[datetime, date
     elif per == "w":
         start = now
         end = datetime.combine(now_msk.date() + timedelta(days=7), time.max, MSK)
+    elif per == "we":
+        # Nearest weekend Sat+Sun. On Sat/Sun itself it's the CURRENT weekend
+        # (start = now so running events don't drop out); otherwise the
+        # upcoming Saturday 00:00 MSK. End is always that Sunday's end-of-day.
+        wd = now_msk.weekday()
+        if wd in (5, 6):
+            saturday = now_msk.date() - timedelta(days=wd - 5)
+            start = now
+        else:
+            saturday = now_msk.date() + timedelta(days=5 - wd)
+            start = datetime.combine(saturday, time.min, MSK)
+        end = datetime.combine(saturday + timedelta(days=1), time.max, MSK)
     elif per == "m":
         start = now
         end = datetime.combine(now_msk.date() + timedelta(days=30), time.max, MSK)
@@ -275,7 +291,33 @@ def main_menu() -> tuple[str, list[dict[str, Any]]]:
 
 
 def help_screen() -> tuple[str, list[dict[str, Any]]]:
-    return HELP_TEXT, keyboard([cb("🏠 Меню", "menu")])
+    return HELP_TEXT, keyboard(
+        [cb("❓ Вопрос организаторам", "ask")],
+        [cb("🏠 Меню", "menu")],
+    )
+
+
+# ---------- service scenarios (Phase 6) ----------
+
+
+def question_prompt() -> tuple[str, list[dict[str, Any]]]:
+    """Shown after the «❓ Вопрос организаторам» tap: the next text message
+    is saved as the question (state awaiting_question, TTL in services)."""
+    return (
+        "Напиши свой вопрос одним сообщением — передам организаторам. ✍️\n"
+        "Если передумал, просто ничего не отправляй: через 10 минут режим вопроса выключится сам.",
+        keyboard([cb("🏠 Меню", "menu")]),
+    )
+
+
+def feedback_comment_prompt() -> tuple[str, list[dict[str, Any]]]:
+    """After a 👍/👎 rating: optional free-text comment, skippable."""
+    return (
+        "Спасибо за оценку! 🙌\n"
+        "Хочешь добавить пару слов — что понравилось или что улучшить? "
+        "Напиши одним сообщением, или жми «Пропустить».",
+        keyboard([cb("Пропустить", "fb:skip")]),
+    )
 
 
 def _system_row(back_payload: str | None) -> list[dict[str, Any]]:
