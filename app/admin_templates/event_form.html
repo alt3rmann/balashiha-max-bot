@@ -122,6 +122,58 @@
     </div>
   </section>
 
+  <section class="fsec" data-recurrence>
+    <header class="fsec-head">
+      <span class="fsec-ic tone-green"><svg class="ic"><use href="#i-clock"/></svg></span>
+      <div><h2>Повторы</h2><p>Для регулярных занятий: одно событие и календарь дат. Время каждой даты берётся из поля «Начало»</p></div>
+    </header>
+    <div class="grid">
+      <div class="field">
+        <label for="f-rec-kind">Повторяется</label>
+        <span class="select">
+          <select id="f-rec-kind" name="recurrence_kind" data-rec-kind>
+            {% for k, label in RECURRENCE_LABELS.items() %}
+            <option value="{{ k }}" {% if k == data.recurrence_kind %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </span>
+        <span class="hint">Даты на 8 недель вперёд создаются сами и продлеваются каждый час</span>
+      </div>
+      <div class="field" data-rec-show="weekly manual">
+        <label for="f-duration">Длительность, мин</label>
+        <input id="f-duration" type="number" name="duration_minutes" min="1" max="1440" step="1" inputmode="numeric"
+               value="{{ data.duration_minutes }}" placeholder="90">
+        <span class="hint">Окончание каждой даты = начало + длительность</span>
+      </div>
+      <div class="field span-2" data-rec-show="weekly">
+        <label>Дни недели</label>
+        <div class="weekdays">
+          {% for code, label in WEEKDAY_LABELS.items() %}
+          <label class="wd"><input type="checkbox" name="recurrence_days" value="{{ code }}"{% if code in data.recurrence_days %} checked{% endif %}><span>{{ label }}</span></label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="field" data-rec-show="weekly">
+        <label for="f-until">Повторять до</label>
+        <input id="f-until" type="date" name="recurrence_until" value="{{ data.recurrence_until }}">
+        <span class="hint">Включительно. Пусто = бессрочно</span>
+      </div>
+      <div class="field span-2" data-rec-show="manual" data-manual-dates>
+        <label>Даты (МСК)</label>
+        <div class="manual-dates" data-manual-list>
+          {% for d in data.manual_dates %}
+          <span class="md-chip"><input type="hidden" name="manual_dates" value="{{ d }}">{{ d | replace("T", " ") }}<button type="button" class="md-del" aria-label="Убрать дату">×</button></span>
+          {% endfor %}
+        </div>
+        <div class="md-add">
+          <input type="datetime-local" data-manual-input aria-label="Новая дата">
+          <button type="button" class="btn" data-manual-add>Добавить дату</button>
+        </div>
+        <span class="hint">{% if event and data.recurrence_kind == "manual" %}Уже созданные даты видны в таблице ниже; здесь добавляются новые. Сохранение без новых дат ничего не удаляет{% else %}Добавьте каждую дату проведения{% endif %}</span>
+      </div>
+    </div>
+  </section>
+
   <section class="fsec">
     <header class="fsec-head">
       <span class="fsec-ic tone-orange"><svg class="ic"><use href="#i-users"/></svg></span>
@@ -256,6 +308,62 @@
   <p class="preview-note"><svg class="ic"><use href="#i-info"/></svg><span>Как в боте. Карточка обновляется по мере ввода; точный вид появится после сохранения.</span></p>
 </aside>
 </div>
+
+{% if event and occurrences is defined and event.recurrence_kind != "none" %}
+<section class="panel" id="occurrences" style="margin-top: 20px;">
+  <div class="panel-head"><svg class="ic"><use href="#i-clock"/></svg>Ближайшие даты <span class="count">{{ occurrences | length }}</span></div>
+  {% if occurrences %}
+  <div class="table-wrap">
+  <table class="events occ-table">
+    <thead><tr><th>Дата (МСК)</th><th>Статус</th><th>Действия</th></tr></thead>
+    <tbody>
+      {% for o in occurrences %}
+      {% set st = o.status.value %}
+      <tr id="occ-{{ o.id }}" class="occ-{{ st }}">
+        <td class="col-title"><strong>{{ fmt_occ(o.starts_at) }}</strong>
+          {% if o.moved_from %}<div class="ev-meta"><span class="muted">перенесено с {{ fmt_occ(o.moved_from) }}</span></div>{% endif %}</td>
+        <td><span class="status occ-st-{{ st }}"><i></i>{{ OCC_STATUS_LABELS[st] }}</span>
+          {% if o.note %}<div class="ev-meta"><span class="muted">{{ o.note }}</span></div>{% endif %}</td>
+        <td class="occ-actions">
+          {% if st != "cancelled" %}
+          <form method="post" action="/admin/events/{{ event.id }}/occurrences/{{ o.id }}/move" class="occ-form"
+                data-confirm-title="Перенести дату?" data-confirm-ok="Перенести"
+                data-confirm="Перенести {{ fmt_occ(o.starts_at) }} на новое время? Напоминания подписчиков сдвинутся. Уведомление отправляется отдельной кнопкой.">
+            <input type="datetime-local" name="starts_at" required aria-label="Новое время" value="{{ to_msk_input(o.starts_at) }}">
+            <input type="text" name="note" maxlength="500" placeholder="причина" aria-label="Причина переноса">
+            <button class="btn" type="submit">Перенести</button>
+          </form>
+          <form method="post" action="/admin/events/{{ event.id }}/occurrences/{{ o.id }}/cancel" class="occ-form"
+                data-confirm-title="Отменить дату?" data-confirm-ok="Отменить дату"
+                data-confirm="Отменить {{ fmt_occ(o.starts_at) }}? Напоминания на эту дату снимутся, остальные даты не меняются.">
+            <input type="text" name="note" maxlength="500" placeholder="причина" aria-label="Причина отмены">
+            <button class="btn danger-solid" type="submit">Отменить</button>
+          </form>
+          {% else %}
+          <form method="post" action="/admin/events/{{ event.id }}/occurrences/{{ o.id }}/restore" class="occ-form"
+                data-confirm-title="Восстановить дату?" data-confirm-ok="Восстановить"
+                data-confirm="Вернуть {{ fmt_occ(o.starts_at) }} в расписание? Напоминания, время которых ещё не прошло, снова включатся.">
+            <button class="btn" type="submit">Восстановить</button>
+          </form>
+          {% endif %}
+          {% if st != "scheduled" %}
+          <form method="post" action="/admin/events/{{ event.id }}/occurrences/{{ o.id }}/notify" class="occ-form"
+                data-confirm-title="Разослать уведомление?" data-confirm-ok="Разослать"
+                data-confirm="Сообщить об {{ 'отмене' if st == 'cancelled' else 'переносе' }} {{ fmt_occ(o.starts_at) }} тем, кто поставил напоминание на эту дату или отслеживает серию? Повторно одному человеку не уйдёт.">
+            <button class="btn" type="submit"><svg class="ic"><use href="#i-send"/></svg>Разослать уведомление</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div style="padding: 14px 20px;"><span class="muted">Будущих дат нет. Проверьте дни недели и «Повторять до» или добавьте даты вручную.</span></div>
+  {% endif %}
+</section>
+{% endif %}
 
 {% if event %}
 <section class="panel" style="margin-top: 20px;">

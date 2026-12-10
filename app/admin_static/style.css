@@ -789,3 +789,25 @@ dialog.confirm[open]::backdrop { animation: fade-in .3s ease; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- recurrence (Phase 3) ---------- */
+.weekdays { display: flex; flex-wrap: wrap; gap: 8px; }
+.wd { position: relative; cursor: pointer; }
+.wd input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.wd span { display: inline-grid; place-items: center; min-width: 44px; height: 36px; padding: 0 10px; border-radius: 10px;
+  border: 1px solid var(--line, #dfe5e2); background: #fff; font-weight: 600; color: var(--ink-700); }
+.wd input:checked + span { background: var(--green-600); border-color: var(--green-600); color: #fff; }
+.wd input:focus-visible + span { box-shadow: var(--ring); }
+.manual-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+.md-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 999px;
+  background: var(--green-100); color: var(--green-700); font-size: 13px; font-weight: 600; }
+.md-del { border: 0; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; color: inherit; padding: 0 4px; }
+.md-add { display: flex; gap: 8px; flex-wrap: wrap; }
+.occ-actions { display: flex; flex-direction: column; gap: 6px; }
+.occ-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.occ-form input[type=text] { min-width: 140px; }
+.occ-cancelled td { opacity: .75; }
+.status.occ-st-scheduled { background: var(--green-100); color: var(--green-700); }
+.status.occ-st-cancelled { background: var(--red-100); color: var(--red-700); }
+.status.occ-st-moved { background: var(--amber-100); color: var(--amber-700); }
+tr[id^="occ-"]:target td { background: #fffbe8; }

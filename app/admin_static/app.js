@@ -141,6 +141,48 @@
     syncBlock();
   }
 
+  /* ---------- повторы: режим + даты вручную ---------- */
+  var recKind = document.querySelector("[data-rec-kind]");
+  if (recKind) {
+    var recFields = document.querySelectorAll("[data-rec-show]");
+    var syncRec = function () {
+      recFields.forEach(function (el) {
+        var modes = (el.getAttribute("data-rec-show") || "").split(" ");
+        el.hidden = modes.indexOf(recKind.value) === -1;
+      });
+    };
+    recKind.addEventListener("change", syncRec);
+    syncRec();
+  }
+  var mdList = document.querySelector("[data-manual-list]");
+  var mdInput = document.querySelector("[data-manual-input]");
+  var mdAdd = document.querySelector("[data-manual-add]");
+  if (mdList && mdInput && mdAdd) {
+    mdList.addEventListener("click", function (e) {
+      var del = e.target.closest(".md-del");
+      if (del) del.parentNode.remove();
+    });
+    mdAdd.addEventListener("click", function () {
+      var v = mdInput.value;
+      if (!v) { mdInput.focus(); return; }
+      var dup = Array.prototype.some.call(
+        mdList.querySelectorAll("input[name=manual_dates]"), function (i) { return i.value === v; });
+      if (dup) return;
+      var chip = document.createElement("span");
+      chip.className = "md-chip";
+      var hidden = document.createElement("input");
+      hidden.type = "hidden"; hidden.name = "manual_dates"; hidden.value = v;
+      var del = document.createElement("button");
+      del.type = "button"; del.className = "md-del"; del.setAttribute("aria-label", "Убрать дату");
+      del.textContent = "\u00d7";
+      chip.appendChild(hidden);
+      chip.appendChild(document.createTextNode(v.replace("T", " ")));
+      chip.appendChild(del);
+      mdList.appendChild(chip);
+      mdInput.value = "";
+    });
+  }
+
   /* ---------- phone input: мягкая маска +7 ---------- */
   document.querySelectorAll('input[type="tel"]').forEach(function (input) {
     input.addEventListener("focus", function () {

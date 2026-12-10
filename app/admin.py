@@ -10,7 +10,7 @@ import re
 import secrets
 import uuid
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,7 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .bot.ui import event_card
 from .config import settings
 from .db import get_session
-from .models import EVENT_BLOCKS, EVENT_TYPES, Event, EventStatus
+from .models import (
+    EVENT_BLOCKS, EVENT_TYPES, RECURRENCE_KINDS, WEEKDAY_CODES, Event, EventOccurrence, EventStatus, OccurrenceStatus,
+)
 from .services.events import TRANSITIONS, apply_status, can_transition, is_event_visible, is_visible_status
 from .services.settings import get_import_last, is_import_enabled, set_setting, IMPORT_ENABLED_KEY, IMPORT_LAST_KEY
 
@@ -111,10 +113,16 @@ def status_options(current: str | None) -> list[str]:
     return [s.value for s in EventStatus if s == cur or s in TRANSITIONS[cur]]
 
 
+RECURRENCE_LABELS: dict[str, str] = {"none": "Не повторяется", "weekly": "Еженедельно", "manual": "Вручную по датам"}
+WEEKDAY_LABELS: dict[str, str] = dict(zip(WEEKDAY_CODES, ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]))
+OCC_STATUS_LABELS: dict[str, str] = {"scheduled": "по расписанию", "cancelled": "отменено", "moved": "перенесено"}
+assert tuple(RECURRENCE_LABELS) == RECURRENCE_KINDS
+
 templates.env.globals.update(
     date_parts=date_parts, sport_hue=sport_hue, STATUS_LABELS=STATUS_LABELS,
     status_value=status_value, status_options=status_options,
     EVENT_TYPE_LABELS=EVENT_TYPE_LABELS, EVENT_BLOCK_LABELS=EVENT_BLOCK_LABELS,
+    RECURRENCE_LABELS=RECURRENCE_LABELS, to_msk_input=lambda dt: _to_msk_input(dt), fmt_occ=lambda dt: fmt_occ(dt), WEEKDAY_LABELS=WEEKDAY_LABELS, OCC_STATUS_LABELS=OCC_STATUS_LABELS,
     FORMAT_SUGGESTIONS=FORMAT_SUGGESTIONS,
     is_visible_status=is_visible_status,
 )
@@ -214,6 +222,16 @@ def fmt_msk(dt: datetime | None, fmt: str = "%d.%m.%Y %H:%M") -> str:
     return dt.astimezone(MSK).strftime(fmt)
 
 
+def fmt_occ(dt: datetime | None) -> str:
+    """'пн 15.06.2030 18:30' in Moscow time (occurrence table)."""
+    if dt is None:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local = dt.astimezone(MSK)
+    return f"{_WEEKDAYS[local.weekday()]} {local.strftime('%d.%m.%Y %H:%M')}"
+
+
 def _parse_dt_local(value: str | None) -> datetime | None:
     """Parse a datetime-local value as Moscow time -> aware UTC."""
     if not value:
@@ -235,7 +253,9 @@ def _age_bounds(age: str | None) -> tuple[str, str]:
 def _event_form_data(ev: Event | None) -> dict:
     if ev is None:
         return {"is_free": True, "is_active": True, "status": EventStatus.announced.value,
-                "event_type": "competition", "block": "", "format": ""}
+                "event_type": "competition", "block": "", "format": "",
+                "recurrence_kind": "none", "recurrence_days": [], "recurrence_until": "",
+                "duration_minutes": "", "manual_dates": []}
     age_from, age_to = _age_bounds(ev.age)
     return {
         "title": ev.title or "", "category": ev.category or "",
@@ -251,6 +271,11 @@ def _event_form_data(ev: Event | None) -> dict:
         "status": status_value(ev),
         "event_type": ev.event_type or "competition", "block": ev.block or "",
         "format": ev.format or "",
+        "recurrence_kind": ev.recurrence_kind or "none",
+        "recurrence_days": [d for d in (ev.recurrence_days or "").split(",") if d],
+        "recurrence_until": fmt_msk(ev.recurrence_until, "%Y-%m-%d") if ev.recurrence_until else "",
+        "duration_minutes": str(ev.duration_minutes or ""),
+        "manual_dates": [],
     }
 
 
@@ -316,6 +341,91 @@ def _parse_classification(form: dict, current: Event | None, errors: list[str]) 
     else:
         fmt = (form.get("format") or "").strip()[:100] or None
     return {"event_type": etype, "block": block, "format": fmt}
+
+
+def _form_multi(form, key: str) -> list[str]:
+    """All values of a repeated field (checkboxes / hidden inputs)."""
+    if hasattr(form, "getlist"):
+        return [v for v in form.getlist(key) if isinstance(v, str)]
+    v = form.get(key)
+    return [v] if isinstance(v, str) else []
+
+
+def _parse_recurrence(form, current: Event | None, errors: list[str]) -> dict | None:
+    """Recurrence block of the form -> fields + manual dates.
+
+    A form without the block (old cached page) returns None: the series is
+    left as it is. manual_dates are datetime-local values (MSK)."""
+    if "recurrence_kind" not in form:
+        return None
+    kind = (form.get("recurrence_kind") or "none").strip()
+    if kind not in RECURRENCE_KINDS:
+        errors.append("Неизвестный режим повторов")
+        kind = "none"
+    days = [d for d in WEEKDAY_CODES if d in _form_multi(form, "recurrence_days")]
+    until = None
+    raw_until = (form.get("recurrence_until") or "").strip()
+    if raw_until:
+        try:
+            d = datetime.fromisoformat(raw_until)
+            # inclusive last day: end of that day in Moscow
+            until = datetime(d.year, d.month, d.day, 23, 59, tzinfo=MSK).astimezone(timezone.utc)
+        except ValueError:
+            errors.append("Некорректная дата «Повторять до»")
+    duration = None
+    raw_dur = (form.get("duration_minutes") or "").strip()
+    if raw_dur:
+        try:
+            duration = int(raw_dur)
+            if not 1 <= duration <= 24 * 60:
+                raise ValueError
+        except ValueError:
+            errors.append("Длительность: целое число минут от 1 до 1440")
+            duration = None
+    manual: list[datetime] = []
+    for raw in _form_multi(form, "manual_dates"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            dt = _parse_dt_local(raw)
+        except ValueError:
+            errors.append(f"Некорректная дата повтора: {raw}")
+            continue
+        if dt is not None and dt not in manual:
+            manual.append(dt)
+    if kind == "weekly" and not days:
+        errors.append("Для еженедельного повтора отметьте хотя бы один день недели")
+    if kind == "manual" and not manual and not (current and current.recurrence_kind == "manual"):
+        errors.append("Для повтора вручную добавьте хотя бы одну дату")
+    return {
+        "fields": {
+            "recurrence_kind": kind,
+            "recurrence_days": ",".join(days) if kind == "weekly" else None,
+            "recurrence_until": until if kind == "weekly" else None,
+            "duration_minutes": duration if kind != "none" else None,
+        },
+        "manual_dates": sorted(manual),
+    }
+
+
+async def _apply_recurrence(session: AsyncSession, ev: Event, rec: dict | None) -> None:
+    """After the event row is saved: materialise/regenerate occurrences."""
+    if rec is None:
+        return
+    from .services.recurrence import regenerate_future, set_manual_dates
+    if ev.recurrence_kind == "manual":
+        await set_manual_dates(session, ev, rec["manual_dates"])
+    else:
+        await regenerate_future(session, ev)
+
+
+def _recurrence_echo(form) -> dict:
+    """Repeated fields back into the template after a 422."""
+    if "recurrence_kind" not in form:
+        return {}
+    return {"recurrence_days": _form_multi(form, "recurrence_days"),
+            "manual_dates": [v for v in _form_multi(form, "manual_dates") if v.strip()]}
 
 
 def _form_to_fields(
@@ -530,9 +640,11 @@ async def event_new(request: Request, session: AsyncSession = Depends(get_sessio
 @router.post("/events/new")
 async def event_create(request: Request, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
-    form = dict(await request.form())
+    raw_form = await request.form()
+    form = dict(raw_form)
     fields, errors = _form_to_fields(form)
-    data = _event_form_data(None) | {k: v for k, v in form.items()}
+    rec = _parse_recurrence(raw_form, None, errors)
+    data = _event_form_data(None) | {k: v for k, v in form.items()} | _recurrence_echo(raw_form)
     data["is_free"] = form.get("is_free") == "on"
     data["status"] = fields["status"]
     data["is_active"] = fields["is_active"]
@@ -542,11 +654,14 @@ async def event_create(request: Request, session: AsyncSession = Depends(get_ses
             sports=await _sport_suggestions(session),
         ), status_code=422)
     status = fields.pop("status")
+    if rec is not None:
+        fields.update(rec["fields"])
     ev = Event(source="admin", external_id=uuid.uuid4().hex, **fields)
     apply_status(ev, status)
     session.add(ev)
     await session.commit()
     await session.refresh(ev)
+    await _apply_recurrence(session, ev, rec)
     n = await _notify_new_if_visible(session, ev)
     _flash(request, "Событие создано" + (f", оповещения подписчикам: {n}" if n else ""))
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
@@ -574,6 +689,7 @@ async def event_edit(request: Request, event_id: str, session: AsyncSession = De
         preview_buttons=_preview_buttons(ev),
         sports=await _sport_suggestions(session),
         watchers=watchers, watcher_label=_user_label,
+        occurrences=await _occurrence_rows(session, ev),
     ))
 
 
@@ -581,11 +697,13 @@ async def event_edit(request: Request, event_id: str, session: AsyncSession = De
 async def event_update(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
     ev = await _get_event_or_404(session, event_id)
-    form = dict(await request.form())
+    raw_form = await request.form()
+    form = dict(raw_form)
     old_status = status_value(ev)
     fields, errors = _form_to_fields(form, current_status=old_status, current=ev)
+    rec = _parse_recurrence(raw_form, ev, errors)
     if errors:
-        data = _event_form_data(ev) | {k: v for k, v in form.items()}
+        data = _event_form_data(ev) | {k: v for k, v in form.items()} | _recurrence_echo(raw_form)
         data["is_free"] = form.get("is_free") == "on"
         data["status"] = fields["status"]
         data["is_active"] = fields["is_active"]
@@ -593,14 +711,18 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
             request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
             preview_buttons=_preview_buttons(ev),
             sports=await _sport_suggestions(session),
+            occurrences=await _occurrence_rows(session, ev),
         ), status_code=422)
     was_visible = is_event_visible(ev)
     new_status = fields.pop("status")
+    if rec is not None:
+        fields.update(rec["fields"])
     for k, v in fields.items():
         setattr(ev, k, v)
     apply_status(ev, new_status)
     ev.updated_at = datetime.now(timezone.utc)
     await session.commit()
+    await _apply_recurrence(session, ev, rec)
     if new_status in (EventStatus.draft.value, EventStatus.cancelled.value):
         # cancelled / unpublished events must not ping trackers anymore; the
         # cancel broadcast itself stays a separate explicit button
@@ -759,6 +881,135 @@ async def event_notify_change(request: Request, event_id: str, session: AsyncSes
     else:
         _flash(request, f"Рассылка об изменении: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
+
+
+# ---------------- occurrences of recurring events ----------------
+#
+# Per-date actions change only the date (and its reminders). Telling people
+# is a separate explicit «Разослать уведомление» click, deduped per
+# (event, user, kind, occurrence).
+
+OCC_LIST_LIMIT = 40
+
+
+async def _occurrence_rows(session: AsyncSession, ev: Event) -> list[EventOccurrence]:
+    """Upcoming dates (plus today's past ones) for the edit page table."""
+    if (ev.recurrence_kind or "none") == "none":
+        return []
+    since = datetime.now(timezone.utc) - timedelta(hours=12)
+    return list((await session.execute(
+        select(EventOccurrence).where(EventOccurrence.event_id == ev.id, EventOccurrence.starts_at >= since)
+        .order_by(EventOccurrence.starts_at).limit(OCC_LIST_LIMIT)
+    )).scalars())
+
+
+async def _get_occurrence_or_404(session: AsyncSession, ev: Event, occ_id: str) -> EventOccurrence:
+    try:
+        uid = uuid.UUID(occ_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="occurrence not found")
+    occ = (await session.execute(
+        select(EventOccurrence).where(EventOccurrence.id == uid, EventOccurrence.event_id == ev.id)
+    )).scalar_one_or_none()
+    if occ is None:
+        raise HTTPException(status_code=404, detail="occurrence not found")
+    return occ
+
+
+def _occ_redirect(ev: Event, occ: EventOccurrence) -> RedirectResponse:
+    return RedirectResponse(f"/admin/events/{ev.id}/edit#occ-{occ.id}", status_code=303)
+
+
+def _occ_notice_kind(occ: EventOccurrence) -> str | None:
+    """Dedup kind for the date's current state. A move is keyed by the new
+    time, so moving again is news again; the cancel is sent once."""
+    if occ.status == OccurrenceStatus.cancelled:
+        return "occ_cancel"
+    if occ.status == OccurrenceStatus.moved:
+        start = occ.starts_at if occ.starts_at.tzinfo else occ.starts_at.replace(tzinfo=timezone.utc)
+        return "mv" + start.astimezone(timezone.utc).strftime("%y%m%d%H%M")
+    return None
+
+
+@router.post("/events/{event_id}/occurrences/{occ_id}/cancel")
+async def occurrence_cancel(request: Request, event_id: str, occ_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .services.recurrence import cancel_occurrence, sync_event_start
+
+    ev = await _get_event_or_404(session, event_id)
+    occ = await _get_occurrence_or_404(session, ev, occ_id)
+    form = await request.form()
+    n = await cancel_occurrence(session, occ, str(form.get("note") or "")[:500])
+    await sync_event_start(session, ev)
+    _flash(request, f"Дата {fmt_msk(occ.starts_at)} отменена" + (f", напоминаний снято: {n}" if n else "")
+           + ". Чтобы сообщить людям, нажмите «Разослать уведомление»")
+    return _occ_redirect(ev, occ)
+
+
+@router.post("/events/{event_id}/occurrences/{occ_id}/move")
+async def occurrence_move(request: Request, event_id: str, occ_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .services.recurrence import OccurrenceError, move_occurrence, sync_event_start
+
+    ev = await _get_event_or_404(session, event_id)
+    occ = await _get_occurrence_or_404(session, ev, occ_id)
+    form = await request.form()
+    try:
+        new_start = _parse_dt_local(str(form.get("starts_at") or ""))
+    except ValueError:
+        new_start = None
+    if new_start is None:
+        _flash(request, "Укажите новую дату и время переноса", "error")
+        return _occ_redirect(ev, occ)
+    try:
+        await move_occurrence(session, occ, new_start, str(form.get("note") or "")[:500])
+    except OccurrenceError as exc:
+        _flash(request, f"Перенос не выполнен: {exc}", "error")
+        return _occ_redirect(ev, occ)
+    await sync_event_start(session, ev)
+    _flash(request, f"Дата перенесена на {fmt_msk(occ.starts_at)}. Напоминания сдвинуты на новое время."
+           " Чтобы сообщить людям, нажмите «Разослать уведомление»")
+    return _occ_redirect(ev, occ)
+
+
+@router.post("/events/{event_id}/occurrences/{occ_id}/restore")
+async def occurrence_restore(request: Request, event_id: str, occ_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .services.recurrence import restore_occurrence, sync_event_start
+
+    ev = await _get_event_or_404(session, event_id)
+    occ = await _get_occurrence_or_404(session, ev, occ_id)
+    await restore_occurrence(session, occ)
+    await sync_event_start(session, ev)
+    _flash(request, f"Дата {fmt_msk(occ.starts_at)} восстановлена")
+    return _occ_redirect(ev, occ)
+
+
+@router.post("/events/{event_id}/occurrences/{occ_id}/notify")
+async def occurrence_notify(request: Request, event_id: str, occ_id: str, session: AsyncSession = Depends(get_session)):
+    """Pure broadcast about this date's cancel/move to its audience (reminders
+    on the date + series trackers). Deduped; changes nothing else."""
+    _require_admin(request)
+    from .bot import MaxApiClient
+    from .services.broadcast import deliver, event_audience, occurrence_cancel_text, occurrence_move_text
+
+    ev = await _get_event_or_404(session, event_id)
+    occ = await _get_occurrence_or_404(session, ev, occ_id)
+    kind = _occ_notice_kind(occ)
+    if kind is None:
+        _flash(request, "Дата идёт по расписанию, сообщать не о чем", "warn")
+        return _occ_redirect(ev, occ)
+    text = occurrence_cancel_text(ev, occ) if kind == "occ_cancel" else occurrence_move_text(ev, occ)
+    users = await event_audience(session, ev, kind=kind, occurrence=occ)
+    sent, failed = (await deliver(session, MaxApiClient(), users, ev, kind, text, occurrence=occ)
+                    if users else (0, 0))
+    if not users:
+        _flash(request, "Некому слать: эту дату и серию никто не отслеживает", "warn")
+    elif not sent and not failed:
+        _flash(request, "Все уже получили это уведомление, повторно не отправляем", "warn")
+    else:
+        _flash(request, f"Уведомление о дате: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
+    return _occ_redirect(ev, occ)
 
 
 # ---------------- watchers / users ----------------
