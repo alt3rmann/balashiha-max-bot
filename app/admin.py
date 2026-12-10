@@ -1104,6 +1104,110 @@ async def user_detail(request: Request, user_id: str, session: AsyncSession = De
     ))
 
 
+# ---------------- info pages (Phase 4) ----------------
+
+def _parse_link_rows(form: dict) -> list[dict]:
+    """Fixed link_label_N/link_url_N pairs -> compact JSON list.
+
+    A pair counts as filled only when the URL is non-empty; an orphan label
+    without URL is dropped silently (the admin sees the result in the form).
+    """
+    def _val(key: str) -> str:
+        v = form.get(key) or ""
+        return v if isinstance(v, str) else ""
+
+    links: list[dict] = []
+    for i in (1, 2, 3):
+        label = _val(f"link_label_{i}").strip()
+        url = _val(f"link_url_{i}").strip()
+        if url:
+            links.append({"label": label, "url": url})
+    return links
+
+
+@router.get("/pages", response_class=HTMLResponse)
+async def pages_index(request: Request, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .models import InfoPage
+
+    pages = list((await session.execute(
+        select(InfoPage).order_by(InfoPage.slug)
+    )).scalars())
+    return templates.TemplateResponse(request, "pages_list.html", _ctx(
+        request, pages=pages, fmt_msk=fmt_msk,
+    ))
+
+
+async def _get_page_or_404(session: AsyncSession, page_id: str):
+    from .models import InfoPage
+
+    try:
+        pid = uuid.UUID(str(page_id))
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=404, detail="page not found")
+    page = (await session.execute(select(InfoPage).where(InfoPage.id == pid))).scalar_one_or_none()
+    if page is None:
+        raise HTTPException(status_code=404, detail="page not found")
+    return page
+
+
+async def _page_form_ctx(request: Request, session: AsyncSession, page) -> dict:
+    from .services.pages import RED_MACHINE_SLUG, list_page_subscribers, parse_links
+
+    subscribers_count = len(await list_page_subscribers(session, page.slug))
+    return _ctx(
+        request, page=page, links=parse_links(page),
+        trackable_slug=RED_MACHINE_SLUG, subscribers_count=subscribers_count,
+    )
+
+
+@router.get("/pages/{page_id}/edit", response_class=HTMLResponse)
+async def page_edit(request: Request, page_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    page = await _get_page_or_404(session, page_id)
+    return templates.TemplateResponse(request, "page_form.html", await _page_form_ctx(request, session, page))
+
+
+@router.post("/pages/{page_id}/edit")
+async def page_update(request: Request, page_id: str, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    page = await _get_page_or_404(session, page_id)
+    form = dict(await request.form())
+    raw_title = form.get("title") or ""
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    if not title:
+        _flash(request, "Заголовок не может быть пустым", "error")
+        return RedirectResponse(f"/admin/pages/{page.id}/edit", status_code=303)
+    page.title = title[:500]
+    raw_body = form.get("body") or ""
+    page.body = raw_body if isinstance(raw_body, str) else ""
+    page.links = json.dumps(_parse_link_rows(form), ensure_ascii=False)
+    page.is_active = bool(form.get("is_active"))
+    page.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    _flash(request, "Страница сохранена")
+    return RedirectResponse(f"/admin/pages/{page.id}/edit", status_code=303)
+
+
+@router.post("/pages/{page_id}/notify")
+async def page_notify(request: Request, page_id: str, session: AsyncSession = Depends(get_session)):
+    """Manual broadcast of the page update to its subscribers. Pure send:
+    editing the page is the save button, this only delivers + audit-logs."""
+    _require_admin(request)
+    from .bot import MaxApiClient
+    from .services.pages import RED_MACHINE_SLUG, notify_page_subscribers
+
+    page = await _get_page_or_404(session, page_id)
+    if page.slug != RED_MACHINE_SLUG:
+        raise HTTPException(status_code=404, detail="page has no subscription broadcast")
+    sent, failed = await notify_page_subscribers(session, MaxApiClient(), page.slug)
+    if not sent and not failed:
+        _flash(request, "Некому слать: на страницу никто не подписан", "warn")
+    else:
+        _flash(request, f"Рассылка обновления: {sent} отправлено" + (f", {failed} не дошло" if failed else ""))
+    return RedirectResponse(f"/admin/pages/{page.id}/edit", status_code=303)
+
+
 # ---------------- settings ----------------
 
 @router.get("/settings", response_class=HTMLResponse)

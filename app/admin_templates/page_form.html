@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} — Страницы — Афиша Балашихи{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>{{ page.title }}</h1>
+    <p class="page-sub">Slug: <code>{{ page.slug }}</code> · редактируется только содержимое, сам slug фиксирован.</p>
+  </div>
+  <a class="btn" href="/admin/pages"><svg class="ic"><use href="#i-arrow-left"/></svg>К списку</a>
+</header>
+
+<section class="panel">
+  <div class="panel-head"><svg class="ic"><use href="#i-edit"/></svg>Содержимое страницы</div>
+  <form method="post" action="/admin/pages/{{ page.id }}/edit" class="form-grid" style="padding: 18px 20px;">
+    <div class="field span-2">
+      <label for="f-title">Заголовок</label>
+      <input id="f-title" type="text" name="title" value="{{ page.title }}" maxlength="500" required>
+    </div>
+    <div class="field span-2">
+      <label for="f-body">Текст страницы</label>
+      <textarea id="f-body" name="body" rows="16">{{ page.body }}</textarea>
+      <span class="hint">Показывается в боте как есть, переносы строк сохраняются.</span>
+    </div>
+    {% for i in [1, 2, 3] %}
+    <div class="field">
+      <label for="f-link-label-{{ i }}">Ссылка {{ i }} — подпись</label>
+      <input id="f-link-label-{{ i }}" type="text" name="link_label_{{ i }}" value="{{ links[i-1].label if links|length >= i else '' }}" maxlength="200">
+    </div>
+    <div class="field">
+      <label for="f-link-url-{{ i }}">Ссылка {{ i }} — URL</label>
+      <input id="f-link-url-{{ i }}" type="text" name="link_url_{{ i }}" value="{{ links[i-1].url if links|length >= i else '' }}" maxlength="1000" placeholder="https://">
+    </div>
+    {% endfor %}
+    <div class="field span-2">
+      <label class="chk"><input type="checkbox" name="is_active" {% if page.is_active %}checked{% endif %}><span>Страница опубликована (видна в боте)</span></label>
+    </div>
+    <div class="span-2">
+      <button class="btn primary" type="submit"><svg class="ic"><use href="#i-check"/></svg>Сохранить</button>
+    </div>
+  </form>
+</section>
+
+{% if page.slug == trackable_slug %}
+<section class="panel">
+  <div class="panel-head"><svg class="ic"><use href="#i-bell"/></svg>Уведомления подписчикам</div>
+  <div style="padding: 18px 20px;">
+    <p class="hint" style="margin-bottom: 12px;">Подписаны: <strong>{{ subscribers_count }}</strong>. Когда меняются ссылки регистрации — сохрани страницу, затем разошли обновление. Отправка ручная, каждый запуск пишется в журнал.</p>
+    <form method="post" action="/admin/pages/{{ page.id }}/notify"
+          data-confirm-title="Разослать обновление?" data-confirm-ok="Разослать"
+          data-confirm="Отправить «Обновление: Красная машина ДВОР» со ссылками со страницы всем {{ subscribers_count }} подписчикам?">
+      <button class="btn primary" type="submit"><svg class="ic"><use href="#i-send"/></svg>Разослать обновление подписчикам</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

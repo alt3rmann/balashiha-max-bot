@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Страницы — Афиша Балашихи{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Страницы</h1>
+    <p class="page-sub">Контентные страницы бота: ГТО, катки, «Красная машина ДВОР».</p>
+  </div>
+</header>
+
+<section class="panel">
+  <div class="panel-head"><svg class="ic"><use href="#i-text"/></svg>Список страниц</div>
+  <table class="tbl">
+    <thead>
+      <tr><th>Раздел</th><th>Slug</th><th>Статус</th><th>Обновлено</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for p in pages %}
+      <tr id="pg-{{ p.id }}">
+        <td><strong>{{ p.title }}</strong></td>
+        <td><code>{{ p.slug }}</code></td>
+        <td>{{ "опубликована" if p.is_active else "скрыта" }}</td>
+        <td>{{ fmt_msk(p.updated_at) }}</td>
+        <td><a class="btn" href="/admin/pages/{{ p.id }}/edit"><svg class="ic"><use href="#i-edit"/></svg>Править</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}
