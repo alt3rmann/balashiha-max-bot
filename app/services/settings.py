@@ -8,13 +8,15 @@ from ..models import Setting
 
 IMPORT_ENABLED_KEY = "import_enabled"
 IMPORT_LAST_KEY = "import_last"
-# Comma-separated hours before event start when reminders fire, e.g. "24,12".
+# Comma-separated hours before event start when reminders fire, e.g. "24,2".
 REMINDER_LEADS_KEY = "reminder_leads"
-DEFAULT_REMINDER_LEADS = [24, 12]  # hours
+# ТЗ «за день / за 2 часа». A prod row in the settings table overrides this —
+# update it through /admin/settings after deploy.
+DEFAULT_REMINDER_LEADS = [24, 2]  # hours
 
 
 async def get_reminder_leads(session: AsyncSession) -> list[int]:
-    """Reminder lead times in hours, admin-configurable. Falls back to 24,12."""
+    """Reminder lead times in hours, admin-configurable. Falls back to 24,2."""
     raw = await get_setting(session, REMINDER_LEADS_KEY)
     if not raw:
         return list(DEFAULT_REMINDER_LEADS)
