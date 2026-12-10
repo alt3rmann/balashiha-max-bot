@@ -1208,6 +1208,46 @@ async def page_notify(request: Request, page_id: str, session: AsyncSession = De
     return RedirectResponse(f"/admin/pages/{page.id}/edit", status_code=303)
 
 
+# ---------------- organizer questions (Phase 6.2) ----------------
+
+@router.get("/questions", response_class=HTMLResponse)
+async def questions_index(request: Request, status: str = "", session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .models import OrganizerQuestion, User
+
+    status_filter = status if status in ("new", "answered") else ""
+    stmt = (
+        select(OrganizerQuestion, User)
+        .join(User, User.id == OrganizerQuestion.user_id)
+    )
+    if status_filter:
+        stmt = stmt.where(OrganizerQuestion.status == status_filter)
+    stmt = stmt.order_by(OrganizerQuestion.created_at.desc()).limit(200)
+    rows = (await session.execute(stmt)).all()
+    total = int((await session.execute(
+        select(func.count()).select_from(OrganizerQuestion)
+    )).scalar_one())
+    entries = [{"question": q, "user": u, "label": _user_label(u)} for q, u in rows]
+    return templates.TemplateResponse(request, "questions_list.html", _ctx(
+        request, entries=entries, total=total, status_filter=status_filter, fmt_msk=fmt_msk,
+    ))
+
+
+@router.post("/questions/{question_id}/answered")
+async def question_mark_answered(request: Request, question_id: int, session: AsyncSession = Depends(get_session)):
+    _require_admin(request)
+    from .models import OrganizerQuestion
+
+    q = (await session.execute(
+        select(OrganizerQuestion).where(OrganizerQuestion.id == question_id))).scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="question not found")
+    q.status = "answered"
+    await session.commit()
+    _flash(request, "Вопрос отмечен отвеченным")
+    return RedirectResponse("/admin/questions", status_code=303)
+
+
 # ---------------- settings ----------------
 
 @router.get("/settings", response_class=HTMLResponse)

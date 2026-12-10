@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Вопросы — Афиша Балашихи{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Вопросы организаторам <span class="count">{{ total }}</span></h1>
+    <p class="page-sub">Вопросы из бота (кнопка «❓ Вопрос организаторам» в разделе помощи). Ответов в боте нет — отвечайте пользователю в MAX напрямую и отмечайте вопрос отвеченным.</p>
+  </div>
+</header>
+
+<nav class="filters" aria-label="Фильтр по статусу">
+  <a class="chip {{ 'on' if status_filter == '' }}" href="/admin/questions">Все</a>
+  <a class="chip {{ 'on' if status_filter == 'new' }}" href="/admin/questions?status=new">Новые</a>
+  <a class="chip {{ 'on' if status_filter == 'answered' }}" href="/admin/questions?status=answered">Отвеченные</a>
+</nav>
+
+<section class="panel">
+  {% if not entries %}
+  <div class="empty">
+    <h2>Вопросов нет</h2>
+    <p>Когда жители нажмут «Вопрос организаторам» в боте, их сообщения появятся здесь.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="events">
+    <thead>
+      <tr><th>Вопрос</th><th>От кого</th><th>Когда</th><th>Статус</th><th class="col-actions"><span class="sr-only">Действия</span></th></tr>
+    </thead>
+    <tbody>
+      {% for it in entries %}
+      <tr>
+        <td class="col-title">{{ it.question.text }}</td>
+        <td>
+          <a class="ev-title" href="/admin/users/{{ it.user.id }}">{{ it.label }}</a>
+          <div class="ev-meta"><span class="muted">id {{ it.user.max_user_id }}</span>{% if it.user.username %}<span class="muted">@{{ it.user.username }}</span>{% endif %}</div>
+        </td>
+        <td><span class="muted">{{ fmt_msk(it.question.created_at) }}</span></td>
+        <td>
+          {% if it.question.status == "new" %}<span class="status on"><i></i>новый</span>
+          {% else %}<span class="muted">отвечен</span>{% endif %}
+        </td>
+        <td class="col-actions">
+          <div class="actions">
+            {% if it.question.status == "new" %}
+            <form method="post" action="/admin/questions/{{ it.question.id }}/answered">
+              <button class="icon-btn" type="submit" data-tip="Отметить отвеченным" aria-label="Отметить отвеченным"><svg class="ic"><use href="#i-check"/></svg></button>
+            </form>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
