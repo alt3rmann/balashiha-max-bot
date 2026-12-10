@@ -54,6 +54,32 @@ async def _migrate_event_status(conn) -> None:
     await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_events_status ON events (status)"))
 
 
+async def _migrate_event_type(conn) -> None:
+    """Add events.event_type / block / format (Phase 2).
+
+    Rows that existed before the column get event_type='mass', block=NULL:
+    most legacy events are народные, the admin reclassifies competitions by
+    hand. New rows default to 'competition' (ORM default + PG DEFAULT set
+    after the backfill). Idempotent: columns added only when missing, the
+    backfill only touches NULLs, indexes use IF NOT EXISTS.
+    """
+    from sqlalchemy import text
+
+    pg = conn.dialect.name == "postgresql"
+    if not await _has_column(conn, "events", "event_type"):
+        # no DEFAULT here: existing rows must stay NULL for the backfill
+        await conn.execute(text("ALTER TABLE events ADD COLUMN event_type VARCHAR(20)"))
+    if not await _has_column(conn, "events", "block"):
+        await conn.execute(text("ALTER TABLE events ADD COLUMN block VARCHAR(20)"))
+    if not await _has_column(conn, "events", "format"):
+        await conn.execute(text("ALTER TABLE events ADD COLUMN format VARCHAR(100)"))
+    await conn.execute(text("UPDATE events SET event_type='mass' WHERE event_type IS NULL"))
+    if pg:
+        await conn.execute(text("ALTER TABLE events ALTER COLUMN event_type SET DEFAULT 'competition'"))
+    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_events_event_type ON events (event_type)"))
+    await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_events_block ON events (block)"))
+
+
 async def init_db(bind=None) -> None:
     bind = bind or engine
     async with bind.begin() as conn:
@@ -80,3 +106,4 @@ async def init_db(bind=None) -> None:
                 " ON reminders (user_id, event_id, lead_minutes)"
             ))
         await _migrate_event_status(conn)
+        await _migrate_event_type(conn)

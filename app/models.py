@@ -69,6 +69,13 @@ class EventStatus(str, enum.Enum):
     cancelled = "cancelled"
 
 
+# Event classification (Phase 2). Plain strings, not DB enums, so the init_db
+# DDL stays a simple ADD COLUMN on both dialects.
+EVENT_TYPES: tuple[str, ...] = ("competition", "mass")
+# Blocks of the «Физкультура для всех» branch; only for event_type='mass'.
+EVENT_BLOCKS: tuple[str, ...] = ("parks", "grounds", "ice", "longevity", "mass_events", "gto")
+
+
 class Event(Base):
     __tablename__ = "events"
 
@@ -92,6 +99,15 @@ class Event(Base):
     organizer: Mapped[str | None] = mapped_column(String(500), nullable=True)
     contact: Mapped[str | None] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # competition | mass (EVENT_TYPES). Rows that predate the column are
+    # backfilled as mass with no block; the admin reclassifies them.
+    event_type: Mapped[str] = mapped_column(
+        String(20), default="competition", server_default="competition", index=True,
+    )
+    # Mass-event block (EVENT_BLOCKS); always NULL for competitions.
+    block: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    # личный / командный / free short text (admin datalist).
+    format: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # Life-cycle status, the source of truth for bot visibility. is_active /
     # is_cancelled are kept in sync during the transition (removed later).
     # Stored as plain VARCHAR so the init_db DDL and create_all agree.
