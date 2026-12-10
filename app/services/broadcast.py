@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Event, Favorite, NotificationLog, Subscription, User
+from ..models import Event, EventStatus, Favorite, NotificationLog, Subscription, User
 from ..config import settings
 
 logger = logging.getLogger(__name__)
@@ -55,9 +55,22 @@ async def _log_notified(session: AsyncSession, event_id, user_id, kind: str) -> 
     session.add(NotificationLog(event_id=event_id, user_id=user_id, kind=kind))
 
 
-async def event_audience(session: AsyncSession, event: Event) -> list[User]:
+async def event_audience(session: AsyncSession, event: Event, kind: str | None = None) -> list[User]:
     """Distinct active users watching this event in any way (tracking it or
-    subscribed to its category / everything)."""
+    subscribed to its category / everything).
+
+    Hidden events (draft/results/archive/cancelled, trashed) have no
+    audience, so they never broadcast. Exception: kind="cancel" also accepts
+    a cancelled event, because the cancel notice is sent after the admin
+    switched the status to cancelled."""
+    from .events import is_event_visible
+    if event.deleted_at is not None:
+        return []
+    allowed = is_event_visible(event) or (
+        kind == "cancel" and event.status == EventStatus.cancelled
+    )
+    if not allowed:
+        return []
     uid_rows: set[uuid.UUID] = set()
     favs = await session.execute(
         select(Favorite.user_id).where(Favorite.event_id == event.id)
@@ -175,12 +188,13 @@ def change_text(event: Event, when_msk: str) -> str:
 async def notify_new_events(session: AsyncSession, client, event_ids: list[uuid.UUID]) -> dict[str, int]:
     """Notify category subscribers about freshly published events.
 
-    Only visible events (active, not cancelled, not trashed) are sent;
+    Only visible events (status in VISIBLE_STATUSES, not trashed) are sent;
     silently skips everything else."""
+    from .events import is_event_visible
     stats = {"events": 0, "sent": 0, "failed": 0}
     for eid in event_ids:
         ev = (await session.execute(select(Event).where(Event.id == eid))).scalar_one_or_none()
-        if ev is None or not ev.is_active or ev.deleted_at is not None:
+        if ev is None or not is_event_visible(ev):
             continue
         users = await new_event_audience(session, ev)
         sent, failed = await deliver(session, client, users, ev, "new", new_event_text(ev))

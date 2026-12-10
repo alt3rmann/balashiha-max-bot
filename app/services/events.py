@@ -6,10 +6,37 @@ from datetime import datetime, timezone
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Event
+from ..models import Event, EventStatus
 from ..schemas import EventIn
 
 logger = logging.getLogger(__name__)
+
+# Statuses shown in the bot's afisha. Everything else (draft, results,
+# archive, cancelled) is hidden from listings, categories and broadcasts.
+VISIBLE_STATUSES: tuple[str, ...] = (
+    EventStatus.announced.value,
+    EventStatus.registration.value,
+    EventStatus.ongoing.value,
+)
+
+
+def is_visible_status(status) -> bool:
+    if status is None:
+        return False
+    return getattr(status, "value", status) in VISIBLE_STATUSES
+
+
+def visible_events_clause():
+    """WHERE clauses for every bot-facing event query: visible life-cycle
+    status and not in the trash."""
+    return (
+        Event.status.in_([EventStatus(s) for s in VISIBLE_STATUSES]),
+        Event.deleted_at.is_(None),
+    )
+
+
+def is_event_visible(ev: Event) -> bool:
+    return ev.deleted_at is None and is_visible_status(ev.status)
 
 _HEX_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{4,32}$")
 # Length of the public "ref" shown to users in /events output.
@@ -28,6 +55,7 @@ async def upsert_events(session: AsyncSession, events: list[EventIn], source: st
         existing = (await session.execute(stmt)).scalar_one_or_none()
         if existing is None:
             row = Event(source=source, **ev.model_dump())
+            row.status = EventStatus.announced if ev.is_active else EventStatus.draft
             session.add(row)
             await session.flush()
             created_ids.append(row.id)
@@ -35,6 +63,10 @@ async def upsert_events(session: AsyncSession, events: list[EventIn], source: st
         else:
             for field, value in ev.model_dump(exclude={"external_id"}).items():
                 setattr(existing, field, value)
+            # the feed only knows published/hidden: it may flip draft<->announced
+            # but never overrides a life-cycle status set in the admin
+            if existing.status in (EventStatus.draft, EventStatus.announced, None):
+                existing.status = EventStatus.announced if ev.is_active else EventStatus.draft
             updated += 1
     await session.commit()
     return created, updated, created_ids
@@ -110,7 +142,7 @@ async def list_events_filtered(
     starts_at <= end AND coalesce(ends_at, starts_at) >= start.
     `text` is a case-insensitive substring match on category OR title.
     """
-    stmt = select(Event).where(Event.is_active.is_(True), Event.deleted_at.is_(None))
+    stmt = select(Event).where(*visible_events_clause())
     if category:
         stmt = stmt.where(Event.category == category)
     start = start or datetime.now(timezone.utc)
@@ -146,7 +178,7 @@ async def count_events_filtered(
     Used for the "page x/y" indicator; Python-side filtering is capped at
     FILTER_CANDIDATE_CAP so the reported total is a lower bound at worst.
     """
-    stmt = select(Event).where(Event.is_active.is_(True), Event.deleted_at.is_(None))
+    stmt = select(Event).where(*visible_events_clause())
     if category:
         stmt = stmt.where(Event.category == category)
     start = start or datetime.now(timezone.utc)
@@ -176,10 +208,10 @@ async def list_events(
 
 
 async def list_categories(session: AsyncSession, limit: int = 20) -> list[str]:
-    """Distinct non-null categories of active future-ish events, stable order."""
+    """Distinct non-null categories of visible events, stable order."""
     stmt = (
         select(Event.category)
-        .where(Event.is_active.is_(True), Event.deleted_at.is_(None), Event.category.is_not(None))
+        .where(*visible_events_clause(), Event.category.is_not(None))
         .distinct()
         .order_by(Event.category)
         .limit(limit)

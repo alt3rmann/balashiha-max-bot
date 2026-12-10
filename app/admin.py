@@ -570,7 +570,7 @@ async def _notify(session: AsyncSession, ev: Event, kind: str, text: str) -> tup
     from .bot import MaxApiClient
     from .services.broadcast import deliver, event_audience
 
-    users = await event_audience(session, ev)
+    users = await event_audience(session, ev, kind=kind)
     if not users:
         return 0, 0
     return await deliver(session, MaxApiClient(), users, ev, kind, text)

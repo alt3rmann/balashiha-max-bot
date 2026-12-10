@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import services
 from ..config import settings
+from ..models import EventStatus
 from . import ui
 from .client import MaxApiClient
 
@@ -121,7 +122,8 @@ async def _event_card_reply(session: AsyncSession, user, arg: str | None):
     """Render the event card for '<ref>[:<back>]'; used by view/fav/unfav."""
     ref, back = _split_ref_back(arg)
     event = await services.get_event_by_user_ref(session, ref)
-    if event is None or event.deleted_at is not None:
+    if event is None or event.deleted_at is not None or event.status == EventStatus.draft:
+        # drafts were never published: a stale link must not leak them
         return "Событие не найдено.", None, None
     is_fav = await services.is_tracked(session, user, event.id)
     text, att = ui.event_card(event, back, is_favorite=is_fav)
