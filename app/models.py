@@ -56,6 +56,19 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class EventStatus(str, enum.Enum):
+    """Event life cycle. Only VISIBLE_STATUSES (services/events) reach the
+    bot's afisha; `results` stays reachable by link / from tracked lists."""
+
+    draft = "draft"
+    announced = "announced"
+    registration = "registration"
+    ongoing = "ongoing"
+    results = "results"
+    archive = "archive"
+    cancelled = "cancelled"
+
+
 class Event(Base):
     __tablename__ = "events"
 
@@ -79,6 +92,14 @@ class Event(Base):
     organizer: Mapped[str | None] = mapped_column(String(500), nullable=True)
     contact: Mapped[str | None] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Life-cycle status, the source of truth for bot visibility. is_active /
+    # is_cancelled are kept in sync during the transition (removed later).
+    # Stored as plain VARCHAR so the init_db DDL and create_all agree.
+    status: Mapped[EventStatus] = mapped_column(
+        Enum(EventStatus, native_enum=False, length=20, validate_strings=True),
+        default=EventStatus.announced, server_default=EventStatus.announced.value,
+        nullable=True, index=True,
+    )
     # Cancelled events stay in the DB (people were notified) but never show
     # in the bot. Not overwritten by the importer — admin action only.
     is_cancelled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
