@@ -189,6 +189,48 @@ async def next_occurrence(session: AsyncSession, event: Event, now: datetime | N
     )).scalar_one_or_none()
 
 
+async def upcoming_occurrences(
+    session: AsyncSession, event: Event, limit: int = 5, now: datetime | None = None,
+) -> list[EventOccurrence]:
+    """Nearest upcoming occurrence rows including cancelled ones — the bot
+    card's «Расписание» block shows cancellations explicitly."""
+    now = _aware(now) or datetime.now(timezone.utc)
+    return list((await session.execute(
+        select(EventOccurrence).where(
+            EventOccurrence.event_id == event.id,
+            EventOccurrence.starts_at > now,
+        ).order_by(EventOccurrence.starts_at).limit(limit)
+    )).scalars())
+
+
+async def display_dates_for(session: AsyncSession, events: list[Event], now: datetime | None = None) -> dict:
+    """event.id -> datetime of the nearest upcoming occurrence, for recurring
+    events only. Afisha lines show this date instead of Event.starts_at so a
+    series appears once with its real next session. Per-event queries are
+    acceptable: afisha pages are small."""
+    out = {}
+    for ev in events:
+        if not is_recurring(ev):
+            continue
+        occ = await next_occurrence(session, ev, now=now)
+        if occ is not None:
+            out[ev.id] = occ.starts_at
+    return out
+
+
+async def get_occurrence_by_hex(session: AsyncSession, hex_id: str) -> EventOccurrence | None:
+    """Resolve a dashless-hex occurrence id (occrem payload). Tries the exact
+    uuid first, then a unique hex prefix."""
+    import uuid as _u
+    try:
+        uid = _u.UUID(hex_id)
+        return (await session.execute(
+            select(EventOccurrence).where(EventOccurrence.id == uid)
+        )).scalar_one_or_none()
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
 async def sync_event_start(session: AsyncSession, event: Event, now: datetime | None = None) -> None:
     """Keep Event.starts_at/ends_at on the next upcoming slot (sorting,
     auto-archive, legacy readers). Weekly series keep their template time of

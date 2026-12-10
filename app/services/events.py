@@ -309,16 +309,48 @@ async def list_events(
     )
 
 
-async def list_categories(session: AsyncSession, limit: int = 20) -> list[str]:
-    """Distinct non-null categories of visible events, stable order."""
+async def list_categories(
+    session: AsyncSession, limit: int = 20,
+    event_type: str | None = None, block: str | None = None,
+) -> list[str]:
+    """Distinct non-null categories of visible events, stable order.
+    event_type/block narrow the pool (branch-scoped sport pickers)."""
     stmt = (
         select(Event.category)
         .where(*visible_events_clause(), Event.category.is_not(None))
+    )
+    stmt = _classification_clause(stmt, event_type, block)
+    stmt = stmt.distinct().order_by(Event.category).limit(limit)
+    return [c for c in (await session.execute(stmt)).scalars() if c]
+
+
+async def list_block_locations(session: AsyncSession, block: str, limit: int = 30) -> list[str]:
+    """Distinct non-null locations of visible events in one mass block —
+    the park/ground pickers of the «Системное расписание» branch."""
+    stmt = (
+        select(Event.location)
+        .where(*visible_events_clause(), Event.block == block, Event.location.is_not(None))
         .distinct()
-        .order_by(Event.category)
+        .order_by(Event.location)
         .limit(limit)
     )
     return [c for c in (await session.execute(stmt)).scalars() if c]
+
+
+async def list_location_events(session: AsyncSession, block: str, location: str) -> list[Event]:
+    """All visible upcoming events of one block at one exact location —
+    the schedule of a single park/ground."""
+    stmt = (
+        select(Event)
+        .where(
+            *visible_events_clause(),
+            Event.block == block,
+            Event.location == location,
+            func.coalesce(Event.ends_at, Event.starts_at) >= datetime.now(timezone.utc),
+        )
+        .order_by(Event.starts_at)
+    )
+    return list((await session.execute(stmt)).scalars())
 
 
 async def get_event(session: AsyncSession, event_id: uuid.UUID | str) -> Event | None:
