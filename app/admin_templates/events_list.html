@@ -88,7 +88,7 @@
     <tbody>
       {% for e in events %}
       {% set d = date_parts(e.starts_at) %}
-      <tr id="ev-{{ e.id }}" class="{{ '' if e.is_active else 'row-hidden' }} {{ 'row-past' if d and d.past else '' }}">
+      <tr id="ev-{{ e.id }}" class="{{ '' if is_visible_status(status_value(e)) else 'row-hidden' }} {{ 'row-past' if d and d.past else '' }}">
         <td class="col-date">
           {% if d %}
           <div class="date-tile" title="{{ fmt_msk(e.starts_at) }}">
@@ -112,8 +112,7 @@
         </td>
         <td class="col-status">
           {% if e.deleted_at is not none %}<span class="status off"><i></i>в корзине</span>
-          {% elif e.is_active %}<span class="status on"><i></i>в боте</span>
-          {% else %}<span class="status off"><i></i>скрыто</span>{% endif %}
+          {% else %}{% set st = status_value(e) %}<span class="status st-{{ st }}"><i></i>{{ STATUS_LABELS[st] }}</span>{% endif %}
         </td>
         <td class="col-actions">
           <div class="actions">
@@ -123,11 +122,14 @@
             </form>
             {% else %}
             <a class="icon-btn" href="/admin/events/{{ e.id }}/edit" data-tip="Редактировать" aria-label="Редактировать"><svg class="ic"><use href="#i-edit"/></svg></a>
+            {% set st = status_value(e) %}
+            {% if st in ('draft', 'announced') %}
             <form method="post" action="/admin/events/{{ e.id }}/toggle">
-              <button class="icon-btn" type="submit" data-tip="{{ 'Скрыть из бота' if e.is_active else 'Показать в боте' }}" aria-label="{{ 'Скрыть' if e.is_active else 'Показать' }}">
-                <svg class="ic"><use href="#{{ 'i-eye-off' if e.is_active else 'i-eye' }}"/></svg>
+              <button class="icon-btn" type="submit" data-tip="{{ 'В черновики (скрыть из бота)' if st == 'announced' else 'Опубликовать анонс' }}" aria-label="{{ 'Скрыть' if st == 'announced' else 'Показать' }}">
+                <svg class="ic"><use href="#{{ 'i-eye-off' if st == 'announced' else 'i-eye' }}"/></svg>
               </button>
             </form>
+            {% endif %}
             <form method="post" action="/admin/events/{{ e.id }}/delete" data-confirm-title="Удалить в корзину?" data-confirm-ok="Удалить" data-confirm="«{{ e.title }}» уйдёт в корзину: из бота исчезнет сразу, через 14 дней будет удалено насовсем. До этого его можно восстановить.">
               <button class="icon-btn danger" type="submit" data-tip="Удалить в корзину" aria-label="Удалить"><svg class="ic"><use href="#i-trash"/></svg></button>
             </form>

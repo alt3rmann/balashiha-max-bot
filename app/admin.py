@@ -23,7 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .bot.ui import event_card
 from .config import settings
 from .db import get_session
-from .models import Event
+from .models import Event, EventStatus
+from .services.events import TRANSITIONS, apply_status, can_transition, is_event_visible, is_visible_status
 from .services.settings import get_import_last, is_import_enabled, set_setting, IMPORT_ENABLED_KEY, IMPORT_LAST_KEY
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,39 @@ def sport_hue(name: str | None) -> int:
     return zlib.crc32(name.strip().lower().encode("utf-8")) % 360
 
 
-templates.env.globals.update(date_parts=date_parts, sport_hue=sport_hue)
+# Russian labels for the life-cycle status (select options + list badges).
+STATUS_LABELS: dict[str, str] = {
+    EventStatus.draft.value: "Черновик",
+    EventStatus.announced.value: "Анонс",
+    EventStatus.registration.value: "Регистрация",
+    EventStatus.ongoing.value: "Идёт",
+    EventStatus.results.value: "Итоги",
+    EventStatus.archive.value: "Архив",
+    EventStatus.cancelled.value: "Отменено",
+}
+
+
+def status_value(ev_or_status) -> str:
+    st = getattr(ev_or_status, "status", ev_or_status)
+    if st is None:
+        return EventStatus.draft.value
+    return getattr(st, "value", st)
+
+
+def status_options(current: str | None) -> list[str]:
+    """Statuses the form may offer: everything for a new event, otherwise the
+    current one plus its legal next steps (in life-cycle order)."""
+    if not current:
+        return [s.value for s in EventStatus]
+    cur = EventStatus(current)
+    return [s.value for s in EventStatus if s == cur or s in TRANSITIONS[cur]]
+
+
+templates.env.globals.update(
+    date_parts=date_parts, sport_hue=sport_hue, STATUS_LABELS=STATUS_LABELS,
+    status_value=status_value, status_options=status_options,
+    is_visible_status=is_visible_status,
+)
 
 _ISSUE_RE = re.compile(r"^row (-?\d+) \[([a-z_]+)\] (.*)$", re.S)
 ISSUE_LABELS = {
@@ -182,7 +215,7 @@ def _age_bounds(age: str | None) -> tuple[str, str]:
 
 def _event_form_data(ev: Event | None) -> dict:
     if ev is None:
-        return {"is_free": True, "is_active": True}
+        return {"is_free": True, "is_active": True, "status": EventStatus.announced.value}
     age_from, age_to = _age_bounds(ev.age)
     return {
         "title": ev.title or "", "category": ev.category or "",
@@ -195,6 +228,7 @@ def _event_form_data(ev: Event | None) -> dict:
         "ends_at": _to_msk_input(ev.ends_at),
         "age_from": age_from, "age_to": age_to,
         "is_free": ev.is_free, "is_active": ev.is_active,
+        "status": status_value(ev),
     }
 
 
@@ -216,9 +250,35 @@ def _validate_url(value: str | None, label: str, errors: list[str]) -> str | Non
     return val
 
 
-def _form_to_fields(form: dict) -> tuple[dict, list[str]]:
-    """Validate raw form dict -> (model field values, errors)."""
+def _parse_status(form: dict, current: str | None, errors: list[str]) -> str:
+    """Status from the form select. A form without the select (old cached
+    page / API caller) falls back to the legacy «Опубликовано» checkbox:
+    the current status is kept while its visibility matches the checkbox,
+    otherwise it becomes announced/draft."""
+    raw = (form.get("status") or "").strip()
+    if raw:
+        if raw not in STATUS_LABELS:
+            errors.append("Неизвестный статус события")
+            return current or EventStatus.draft.value
+        return raw
+    published = form.get("is_active") == "on"
+    if current and is_visible_status(current) == published:
+        return current
+    return EventStatus.announced.value if published else EventStatus.draft.value
+
+
+def _form_to_fields(form: dict, current_status: str | None = None) -> tuple[dict, list[str]]:
+    """Validate raw form dict -> (model field values, errors).
+
+    `status` is returned as a plain string; is_active is derived from it
+    (visible statuses -> True) so the legacy flag never disagrees."""
     errors: list[str] = []
+    status = _parse_status(form, current_status, errors)
+    if current_status and not can_transition(current_status, status):
+        errors.append(
+            f"Нельзя перевести событие из «{STATUS_LABELS[current_status]}» в «{STATUS_LABELS[status]}»"
+        )
+        status = current_status
     title = (form.get("title") or "").strip()
     if not title:
         errors.append("Название обязательно")
@@ -284,7 +344,8 @@ def _form_to_fields(form: dict) -> tuple[dict, list[str]]:
         "ends_at": ends_at,
         "age": age,
         "is_free": form.get("is_free") == "on",
-        "is_active": form.get("is_active") == "on",
+        "status": status,
+        "is_active": is_visible_status(status),
     }
     return fields, errors
 
@@ -364,16 +425,16 @@ async def events_index(
 
     stats = {
         "all": len(rows),
-        "active": sum(1 for e in rows if e.is_active),
-        "hidden": sum(1 for e in rows if not e.is_active),
+        "active": sum(1 for e in rows if is_event_visible(e)),
+        "hidden": sum(1 for e in rows if not is_event_visible(e)),
         "upcoming": sum(1 for e in rows if _is_upcoming(e)),
         "past": sum(1 for e in rows if e.starts_at and not _is_upcoming(e)),
         "trash": len(trashed),
     }
     if view == "active":
-        rows = [e for e in rows if e.is_active]
+        rows = [e for e in rows if is_event_visible(e)]
     elif view == "hidden":
-        rows = [e for e in rows if not e.is_active]
+        rows = [e for e in rows if not is_event_visible(e)]
     elif view == "upcoming":
         rows = [e for e in rows if _is_upcoming(e)]
     elif view == "past":
@@ -419,13 +480,16 @@ async def event_create(request: Request, session: AsyncSession = Depends(get_ses
     fields, errors = _form_to_fields(form)
     data = _event_form_data(None) | {k: v for k, v in form.items()}
     data["is_free"] = form.get("is_free") == "on"
-    data["is_active"] = form.get("is_active") == "on"
+    data["status"] = fields["status"]
+    data["is_active"] = fields["is_active"]
     if errors:
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=None, data=data, errors=errors, preview=None,
             sports=await _sport_suggestions(session),
         ), status_code=422)
+    status = fields.pop("status")
     ev = Event(source="admin", external_id=uuid.uuid4().hex, **fields)
+    apply_status(ev, status)
     session.add(ev)
     await session.commit()
     await session.refresh(ev)
@@ -464,23 +528,28 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
     _require_admin(request)
     ev = await _get_event_or_404(session, event_id)
     form = dict(await request.form())
-    fields, errors = _form_to_fields(form)
+    old_status = status_value(ev)
+    fields, errors = _form_to_fields(form, current_status=old_status)
     if errors:
         data = _event_form_data(ev) | {k: v for k, v in form.items()}
         data["is_free"] = form.get("is_free") == "on"
-        data["is_active"] = form.get("is_active") == "on"
+        data["status"] = fields["status"]
+        data["is_active"] = fields["is_active"]
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
             preview_buttons=_preview_buttons(ev),
             sports=await _sport_suggestions(session),
         ), status_code=422)
-    was_visible = ev.is_active
+    was_visible = is_event_visible(ev)
+    new_status = fields.pop("status")
     for k, v in fields.items():
         setattr(ev, k, v)
+    apply_status(ev, new_status)
     ev.updated_at = datetime.now(timezone.utc)
     await session.commit()
-    if not ev.is_active:
-        # unpublished events must not ping trackers anymore
+    if new_status in (EventStatus.draft.value, EventStatus.cancelled.value):
+        # cancelled / unpublished events must not ping trackers anymore; the
+        # cancel broadcast itself stays a separate explicit button
         from .services.reminders import cancel_event_reminders
         await cancel_event_reminders(session, ev.id)
     n = 0
@@ -494,10 +563,22 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
 async def event_toggle(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
     ev = await _get_event_or_404(session, event_id)
-    ev.is_active = not ev.is_active
-    ev.updated_at = datetime.now(timezone.utc)
-    await session.commit()
-    _flash(request, "Событие опубликовано" if ev.is_active else "Событие скрыто из бота")
+    current = status_value(ev)
+    flip = {EventStatus.draft.value: EventStatus.announced.value,
+            EventStatus.announced.value: EventStatus.draft.value}
+    if current in flip:
+        apply_status(ev, flip[current])
+        ev.updated_at = datetime.now(timezone.utc)
+        await session.commit()
+        if ev.status == EventStatus.draft:
+            from .services.reminders import cancel_event_reminders
+            await cancel_event_reminders(session, ev.id)
+            _flash(request, "Событие в черновиках, из бота скрыто")
+        else:
+            n = await _notify_new_if_visible(session, ev)
+            _flash(request, "Событие опубликовано" + (f", оповещения подписчикам: {n}" if n else ""))
+    else:
+        _flash(request, f"Статус «{STATUS_LABELS[current]}» меняется в карточке события", "warn")
     # Redirect back to the same row anchor so the browser restores scroll
     # position instead of jumping to the top of the list.
     referer = request.headers.get("referer") or "/admin"
@@ -528,6 +609,8 @@ async def event_restore_trash(request: Request, event_id: str, session: AsyncSes
     _require_admin(request)
     ev = await _get_event_or_404(session, event_id)
     ev.deleted_at = None
+    if is_visible_status(status_value(ev)):
+        apply_status(ev, EventStatus.draft)  # restored rows come back hidden
     ev.updated_at = datetime.now(timezone.utc)
     await session.commit()
     _flash(request, "Событие восстановлено из корзины. Оно скрыто — опубликуй кнопкой, если нужно")
@@ -557,7 +640,7 @@ async def import_toggle(request: Request, session: AsyncSession = Depends(get_se
 # ---------------- change / cancel notifications ----------------
 #
 # These routes ONLY send messages. They never mutate the event itself:
-# publication is the is_active form switch; deletion is the trash flow.
+# publication/cancellation is the status select; deletion is the trash flow.
 
 def _when_msk(ev: Event) -> str:
     dt = ev.starts_at
@@ -580,7 +663,7 @@ async def _notify_new_if_visible(session: AsyncSession, ev: Event) -> int:
     """Subscriber heads-up for a freshly visible event. Dedupe in the log
     means re-saving the form or repeated toggles never spam: the first send
     is the only one."""
-    if not ev.is_active or ev.deleted_at is not None:
+    if not is_event_visible(ev):
         return 0
     from .bot import MaxApiClient
     from .services.broadcast import notify_new_events
@@ -595,7 +678,7 @@ async def _notify_new_if_visible(session: AsyncSession, ev: Event) -> int:
 @router.post("/events/{event_id}/notify-cancel")
 async def event_notify_cancel(request: Request, event_id: str, session: AsyncSession = Depends(get_session)):
     """Broadcast 'event cancelled' to watchers/subscribers. Does NOT mark the
-    event cancelled — that is the form checkbox, saved explicitly by the admin."""
+    event cancelled — that is the status select, saved explicitly by the admin."""
     _require_admin(request)
     from .services.broadcast import cancellation_text
 
@@ -605,7 +688,7 @@ async def event_notify_cancel(request: Request, event_id: str, session: AsyncSes
         _flash(request, "Некому слать: на событие никто не подписан", "warn")
     else:
         msg = f"Рассылка об отмене: {sent} отправлено" + (f", {failed} не дошло" if failed else "")
-        _flash(request, msg + ". Само событие не менялось — выключи «Опубликовано» или удали в корзину, если его нужно убрать из афиши")
+        _flash(request, msg + ". Само событие не менялось — поставь статус «Отменено», если его нужно убрать из афиши")
     return RedirectResponse(f"/admin/events/{ev.id}/edit", status_code=303)
 
 

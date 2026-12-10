@@ -30,12 +30,11 @@
     <thead><tr><th class="col-date">Начало (МСК)</th><th>Название</th><th class="col-status">Статус</th></tr></thead>
     <tbody>
       {% for e in tracked %}
-      <tr class="{{ 'row-hidden' if not e.is_active }}">
+      <tr class="{{ 'row-hidden' if not is_visible_status(status_value(e)) }}">
         <td class="col-date"><span class="muted">{{ fmt_msk(e.starts_at) }}</span></td>
         <td class="col-title"><a class="ev-title" href="/admin/events/{{ e.id }}/edit">{{ e.title }}</a></td>
         <td class="col-status">
-          {% if e.is_active %}<span class="status on"><i></i>в боте</span>
-          {% else %}<span class="status off"><i></i>скрыто</span>{% endif %}
+          {% set st = status_value(e) %}<span class="status st-{{ st }}"><i></i>{{ STATUS_LABELS[st] }}</span>
         </td>
       </tr>
       {% endfor %}

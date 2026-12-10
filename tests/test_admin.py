@@ -261,7 +261,9 @@ async def test_list_view_filters(client, session, admin_creds):
     # hide the second one
     evs = (await session.execute(select(Event))).scalars().all()
     hidden = [e for e in evs if e.title == "Скрытое"][0]
-    hidden.is_active = False
+    # visibility is driven by the life-cycle status now, not is_active
+    from app.models import EventStatus
+    hidden.status = EventStatus.draft
     await session.commit()
 
     r = await client.get("/admin")
@@ -419,3 +421,104 @@ async def test_trash_excluded_from_index_and_restorable(client, session, seed_ev
     # bot-side listing excludes trashed too
     from app.services import list_events
     assert await list_events(session, category=seed_event.category) == []
+
+
+# ---------------- Phase 1: life-cycle status control ----------------
+
+async def test_form_renders_status_select(client, session, seed_event, admin_creds):
+    await _login(client)
+    r = await client.get("/admin/events/new")
+    assert r.status_code == 200
+    assert 'name="status"' in r.text and "Анонс" in r.text and "Черновик" in r.text
+    r = await client.get(f"/admin/events/{seed_event.id}/edit")
+    assert 'name="status"' in r.text
+    # legal next steps from announced are offered, terminal-only jumps are not
+    assert 'value="registration"' in r.text and 'value="results"' not in r.text
+
+
+async def test_create_with_status(client, session, admin_creds):
+    from app.models import EventStatus
+    await _login(client)
+    data = {k: v for k, v in FORM.items() if k != "is_active"}
+    r = await client.post("/admin/events/new", data={**data, "status": "draft"}, follow_redirects=False)
+    assert r.status_code == 303
+    ev = (await session.execute(select(Event))).scalar_one()
+    assert ev.status == EventStatus.draft and ev.is_active is False
+    r = await client.post("/admin/events/new", data={**data, "title": "Рег", "status": "registration"},
+                          follow_redirects=False)
+    ev = (await session.execute(select(Event).where(Event.title == "Рег"))).scalar_one()
+    assert ev.status == EventStatus.registration and ev.is_active is True
+
+
+async def test_edit_status_cancelled_cancels_reminders(client, session, admin_creds):
+    from app.models import EventStatus, Reminder, ReminderStatus
+    from app.services import get_or_create_user, track_event
+    await _login(client)
+    await client.post("/admin/events/new", data={**FORM, "status": "announced"}, follow_redirects=False)
+    ev = (await session.execute(select(Event))).scalar_one()
+    user = await get_or_create_user(session, max_user_id=9101)
+    await track_event(session, user, ev)
+    assert (await session.execute(select(Reminder))).scalars().all()
+    r = await client.post(f"/admin/events/{ev.id}/edit", data={**FORM, "status": "cancelled"},
+                          follow_redirects=False)
+    assert r.status_code == 303
+    await session.refresh(ev)
+    assert ev.status == EventStatus.cancelled and ev.is_cancelled and not ev.is_active
+    rows = (await session.execute(select(Reminder))).scalars().all()
+    assert rows and all(x.status == ReminderStatus.cancelled for x in rows)
+
+
+async def test_edit_illegal_status_rejected(client, session, admin_creds):
+    from app.models import EventStatus
+    await _login(client)
+    await client.post("/admin/events/new", data={**FORM, "status": "announced"}, follow_redirects=False)
+    ev = (await session.execute(select(Event))).scalar_one()
+    r = await client.post(f"/admin/events/{ev.id}/edit", data={**FORM, "status": "results"})
+    assert r.status_code == 422 and "Нельзя перевести" in r.text
+    await session.refresh(ev)
+    assert ev.status == EventStatus.announced
+
+
+async def test_draft_to_visible_notifies_subscribers(client, session, admin_creds, monkeypatch):
+    from app.bot import MaxApiClient
+    from app.services import add_subscription, get_or_create_user
+    await _login(client)
+    user = await get_or_create_user(session, max_user_id=9201)
+    await add_subscription(session, user, "футбол")
+    sent = []
+
+    async def fake_send(self, user_id=None, chat_id=None, text=None, attachments=None):
+        sent.append(user_id)
+        return {"ok": True}
+    monkeypatch.setattr(MaxApiClient, "send_message", fake_send)
+    monkeypatch.setattr(settings, "max_bot_token", "t", raising=False)
+
+    await client.post("/admin/events/new", data={**FORM, "status": "draft"}, follow_redirects=False)
+    assert sent == []
+    ev = (await session.execute(select(Event))).scalar_one()
+    await client.post(f"/admin/events/{ev.id}/edit", data={**FORM, "status": "announced"},
+                      follow_redirects=False)
+    assert sent == [9201]
+
+
+async def test_toggle_switches_draft_announced_only(client, session, admin_creds):
+    from app.models import EventStatus
+    await _login(client)
+    await client.post("/admin/events/new", data={**FORM, "status": "registration"}, follow_redirects=False)
+    ev = (await session.execute(select(Event))).scalar_one()
+    r = await client.post(f"/admin/events/{ev.id}/toggle", follow_redirects=False)
+    assert r.status_code == 303
+    await session.refresh(ev)
+    assert ev.status == EventStatus.registration  # not a draft/announced event: untouched
+
+
+async def test_list_shows_status_badge(client, session, admin_creds):
+    await _login(client)
+    await client.post("/admin/events/new", data={**FORM, "title": "Отменённое", "status": "draft"},
+                      follow_redirects=False)
+    ev = (await session.execute(select(Event))).scalar_one()
+    await client.post(f"/admin/events/{ev.id}/edit", data={**FORM, "title": "Отменённое", "status": "cancelled"},
+                      follow_redirects=False)
+    r = await client.get("/admin")
+    assert "st-cancelled" in r.text and "Отменено" in r.text
+    assert 'status on"><i></i>в боте' not in r.text

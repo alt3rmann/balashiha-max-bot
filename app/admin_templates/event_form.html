@@ -7,7 +7,7 @@
     <h1>{{ "Новое событие" if not event else "Правка события" }}</h1>
     {% if event %}
     <p class="page-sub">
-      {% if data.is_active %}<span class="status on"><i></i>в боте</span>{% else %}<span class="status off"><i></i>скрыто</span>{% endif %}
+      {% set st = status_value(event) %}<span class="status st-{{ st }}"><i></i>{{ STATUS_LABELS[st] }}{% if is_visible_status(st) %} · в боте{% endif %}</span>
       <span class="src">Источник: {{ "Google-таблица" if event.source == "google_sheets" else ("админка" if event.source == "admin" else event.source) }}</span>
     </p>
     {% else %}
@@ -174,11 +174,18 @@
 
   <div class="form-bar">
     <div class="form-bar-switches">
-    <label class="switch switch-pub">
-      <input type="checkbox" name="is_active" {% if data.is_active %}checked{% endif %}>
-      <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-      <span class="switch-text"><strong>Опубликовано (показывать в боте)</strong><small data-on="Жители увидят событие в афише" data-off="Событие скрыто, его видно только здесь"></small></span>
-    </label>
+    <div class="status-pick">
+      <label for="f-status"><strong>Статус</strong>
+        <small>В боте видны: Анонс, Регистрация, Идёт</small></label>
+      <span class="select">
+        <select id="f-status" name="status">
+          {% set cur = data.status if event else none %}
+          {% for st in status_options(status_value(event) if event else none) %}
+          <option value="{{ st }}" {% if st == data.status %}selected{% endif %}>{{ STATUS_LABELS[st] }}{% if is_visible_status(st) %} (в боте){% endif %}</option>
+          {% endfor %}
+        </select>
+      </span>
+    </div>
     </div>
     <div class="form-actions">
       <a class="btn ghost" href="/admin">Отмена</a>
