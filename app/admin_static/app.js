@@ -127,6 +127,20 @@
     checkSport();
   }
 
+  /* ---------- тип события: блок только для массовых ---------- */
+  var typeSel = document.querySelector("[data-type-select]");
+  var blockField = document.querySelector("[data-block-field]");
+  if (typeSel && blockField) {
+    var blockSel = blockField.querySelector("select");
+    var syncBlock = function () {
+      var mass = typeSel.value === "mass";
+      blockField.hidden = !mass;
+      if (blockSel) blockSel.required = mass;
+    };
+    typeSel.addEventListener("change", syncBlock);
+    syncBlock();
+  }
+
   /* ---------- phone input: мягкая маска +7 ---------- */
   document.querySelectorAll('input[type="tel"]').forEach(function (input) {
     input.addEventListener("focus", function () {

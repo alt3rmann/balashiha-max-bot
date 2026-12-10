@@ -60,6 +60,29 @@
         </datalist>
       </div>
       <div class="field">
+        <label for="f-type">Тип события <b class="req">*</b></label>
+        <span class="select">
+          <select id="f-type" name="event_type" data-type-select>
+            {% for t, label in EVENT_TYPE_LABELS.items() %}
+            <option value="{{ t }}" {% if t == data.event_type %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </span>
+        <span class="hint">Соревнования и «Физкультура для всех» в боте открываются разными ветками меню</span>
+      </div>
+      <div class="field" data-block-field>
+        <label for="f-block">Блок <b class="req">*</b></label>
+        <span class="select">
+          <select id="f-block" name="block">
+            <option value="" {% if not data.block %}selected{% endif %}>— выберите блок —</option>
+            {% for b, label in EVENT_BLOCK_LABELS.items() %}
+            <option value="{{ b }}" {% if b == data.block %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </span>
+        <span class="hint">Только для массовых мероприятий: раздел «Физкультуры для всех», где событие покажется в боте. Для соревнований не учитывается</span>
+      </div>
+      <div class="field">
         <label for="f-district">Район / мкр</label>
         <input id="f-district" type="text" name="district" value="{{ data.district }}" list="district-list" placeholder="Центр, мкр. Дзержинского…" maxlength="255">
         <datalist id="district-list">
@@ -127,6 +150,14 @@
         <datalist id="participation-list">
           {% for s in ["участник", "зритель", "команда", "участник и зритель", "по заявке организации"] %}<option value="{{ s }}">{% endfor %}
         </datalist>
+      </div>
+      <div class="field">
+        <label for="f-format">Формат</label>
+        <input id="f-format" type="text" name="format" value="{{ data.format }}" list="format-list" placeholder="личный, командный" maxlength="100" autocomplete="off">
+        <datalist id="format-list">
+          {% for s in FORMAT_SUGGESTIONS %}<option value="{{ s }}">{% endfor %}
+        </datalist>
+        <span class="hint">Личный или командный зачёт. Можно вписать свой вариант</span>
       </div>
       <div class="field" data-price-field>
         <label for="f-price">Цена, ₽</label>

@@ -95,3 +95,105 @@ async def test_init_db_does_not_touch_classified_rows(tmp_path):
     await engine.dispose()
 
 
+# ---------------- 2.2 admin form ----------------
+
+@pytest.fixture
+def admin_creds():
+    old = (settings.admin_username, settings.admin_password)
+    settings.admin_username = "admin"
+    settings.admin_password = "secret123"
+    yield
+    settings.admin_username, settings.admin_password = old
+
+
+async def _login(client):
+    return await client.post(
+        "/admin/login", data={"username": "admin", "password": "secret123"},
+        follow_redirects=False,
+    )
+
+
+FORM = {
+    "title": "Типовое событие",
+    "category": "футбол",
+    "starts_at": "2030-06-15T18:30",
+    "status": "announced",
+}
+
+
+async def test_form_renders_type_block_format_fields(client, admin_creds):
+    await _login(client)
+    r = await client.get("/admin/events/new")
+    assert r.status_code == 200
+    for name in ('name="event_type"', 'name="block"', 'name="format"'):
+        assert name in r.text
+    assert "Соревнование" in r.text and "Массовое мероприятие" in r.text
+    assert "Активное долголетие" in r.text
+    for fmt in ("личный", "командный", "смешанный"):
+        assert f'value="{fmt}"' in r.text
+
+
+async def test_create_mass_requires_block(client, session, admin_creds):
+    await _login(client)
+    r = await client.post("/admin/events/new", data={**FORM, "event_type": "mass", "block": ""})
+    assert r.status_code == 422
+    assert "блок" in r.text.lower()
+    assert (await session.execute(select(Event))).scalars().first() is None
+
+
+async def test_create_mass_with_block_and_format(client, session, admin_creds):
+    await _login(client)
+    r = await client.post("/admin/events/new", data={
+        **FORM, "event_type": "mass", "block": "longevity", "format": " личный ",
+    }, follow_redirects=False)
+    assert r.status_code == 303
+    ev = (await session.execute(select(Event))).scalar_one()
+    assert (ev.event_type, ev.block, ev.format) == ("mass", "longevity", "личный")
+    r = await client.get(f"/admin/events/{ev.id}/edit")
+    assert 'value="longevity" selected' in r.text
+
+
+async def test_competition_ignores_block(client, session, admin_creds):
+    await _login(client)
+    r = await client.post("/admin/events/new", data={
+        **FORM, "event_type": "competition", "block": "parks", "format": "командный",
+    }, follow_redirects=False)
+    assert r.status_code == 303
+    ev = (await session.execute(select(Event))).scalar_one()
+    assert (ev.event_type, ev.block, ev.format) == ("competition", None, "командный")
+
+
+async def test_unknown_type_or_block_rejected(client, session, admin_creds):
+    await _login(client)
+    r = await client.post("/admin/events/new", data={**FORM, "event_type": "party"})
+    assert r.status_code == 422
+    r = await client.post("/admin/events/new", data={**FORM, "event_type": "mass", "block": "moon"})
+    assert r.status_code == 422
+    assert (await session.execute(select(Event))).scalars().first() is None
+
+
+async def test_edit_switch_mass_to_competition_clears_block(client, session, admin_creds):
+    ev = _ev("sw", event_type="mass", block="parks")
+    session.add(ev)
+    await session.commit()
+    await _login(client)
+    r = await client.post(f"/admin/events/{ev.id}/edit", data={
+        **FORM, "event_type": "competition", "block": "parks",
+    }, follow_redirects=False)
+    assert r.status_code == 303
+    await session.refresh(ev)
+    assert (ev.event_type, ev.block) == ("competition", None)
+
+
+async def test_edit_without_type_fields_keeps_classification(client, session, admin_creds):
+    """An old cached form without the new selects must not reclassify."""
+    ev = _ev("old", event_type="mass", block="ice", format="личный")
+    session.add(ev)
+    await session.commit()
+    await _login(client)
+    r = await client.post(f"/admin/events/{ev.id}/edit", data=FORM, follow_redirects=False)
+    assert r.status_code == 303
+    await session.refresh(ev)
+    assert (ev.event_type, ev.block, ev.format) == ("mass", "ice", "личный")
+
+

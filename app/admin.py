@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .bot.ui import event_card
 from .config import settings
 from .db import get_session
-from .models import Event, EventStatus
+from .models import EVENT_BLOCKS, EVENT_TYPES, Event, EventStatus
 from .services.events import TRANSITIONS, apply_status, can_transition, is_event_visible, is_visible_status
 from .services.settings import get_import_last, is_import_enabled, set_setting, IMPORT_ENABLED_KEY, IMPORT_LAST_KEY
 
@@ -78,6 +78,23 @@ STATUS_LABELS: dict[str, str] = {
 }
 
 
+# Russian labels for event classification (form selects, list hints).
+EVENT_TYPE_LABELS: dict[str, str] = {
+    "competition": "Соревнование",
+    "mass": "Массовое мероприятие",
+}
+EVENT_BLOCK_LABELS: dict[str, str] = {
+    "parks": "Парки",
+    "grounds": "Площадки",
+    "ice": "Катки",
+    "longevity": "Активное долголетие",
+    "mass_events": "Массовые мероприятия",
+    "gto": "ГТО",
+}
+assert tuple(EVENT_TYPE_LABELS) == EVENT_TYPES and tuple(EVENT_BLOCK_LABELS) == EVENT_BLOCKS
+FORMAT_SUGGESTIONS: tuple[str, ...] = ("личный", "командный", "смешанный")
+
+
 def status_value(ev_or_status) -> str:
     st = getattr(ev_or_status, "status", ev_or_status)
     if st is None:
@@ -97,6 +114,8 @@ def status_options(current: str | None) -> list[str]:
 templates.env.globals.update(
     date_parts=date_parts, sport_hue=sport_hue, STATUS_LABELS=STATUS_LABELS,
     status_value=status_value, status_options=status_options,
+    EVENT_TYPE_LABELS=EVENT_TYPE_LABELS, EVENT_BLOCK_LABELS=EVENT_BLOCK_LABELS,
+    FORMAT_SUGGESTIONS=FORMAT_SUGGESTIONS,
     is_visible_status=is_visible_status,
 )
 
@@ -215,7 +234,8 @@ def _age_bounds(age: str | None) -> tuple[str, str]:
 
 def _event_form_data(ev: Event | None) -> dict:
     if ev is None:
-        return {"is_free": True, "is_active": True, "status": EventStatus.announced.value}
+        return {"is_free": True, "is_active": True, "status": EventStatus.announced.value,
+                "event_type": "competition", "block": "", "format": ""}
     age_from, age_to = _age_bounds(ev.age)
     return {
         "title": ev.title or "", "category": ev.category or "",
@@ -229,6 +249,8 @@ def _event_form_data(ev: Event | None) -> dict:
         "age_from": age_from, "age_to": age_to,
         "is_free": ev.is_free, "is_active": ev.is_active,
         "status": status_value(ev),
+        "event_type": ev.event_type or "competition", "block": ev.block or "",
+        "format": ev.format or "",
     }
 
 
@@ -267,7 +289,38 @@ def _parse_status(form: dict, current: str | None, errors: list[str]) -> str:
     return EventStatus.announced.value if published else EventStatus.draft.value
 
 
-def _form_to_fields(form: dict, current_status: str | None = None) -> tuple[dict, list[str]]:
+def _parse_classification(form: dict, current: Event | None, errors: list[str]) -> dict:
+    """event_type / block / format from the form.
+
+    Block is required for mass events and dropped for competitions. A form
+    without the selects (old cached page) keeps the event's current values,
+    so a save from a stale tab never reclassifies the event."""
+    if "event_type" not in form and current is not None:
+        etype, block = current.event_type or "competition", current.block
+    else:
+        etype = (form.get("event_type") or "competition").strip()
+        block = (form.get("block") or "").strip() or None
+        if etype not in EVENT_TYPES:
+            errors.append("Неизвестный тип события")
+            etype = "competition"
+        if etype == "mass":
+            if block is None:
+                errors.append("Для массового мероприятия выберите блок")
+            elif block not in EVENT_BLOCKS:
+                errors.append("Неизвестный блок массового мероприятия")
+                block = None
+        else:
+            block = None
+    if "format" not in form and current is not None:
+        fmt = current.format
+    else:
+        fmt = (form.get("format") or "").strip()[:100] or None
+    return {"event_type": etype, "block": block, "format": fmt}
+
+
+def _form_to_fields(
+    form: dict, current_status: str | None = None, current: Event | None = None,
+) -> tuple[dict, list[str]]:
     """Validate raw form dict -> (model field values, errors).
 
     `status` is returned as a plain string; is_active is derived from it
@@ -346,6 +399,7 @@ def _form_to_fields(form: dict, current_status: str | None = None) -> tuple[dict
         "is_free": form.get("is_free") == "on",
         "status": status,
         "is_active": is_visible_status(status),
+        **_parse_classification(form, current, errors),
     }
     return fields, errors
 
@@ -529,7 +583,7 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
     ev = await _get_event_or_404(session, event_id)
     form = dict(await request.form())
     old_status = status_value(ev)
-    fields, errors = _form_to_fields(form, current_status=old_status)
+    fields, errors = _form_to_fields(form, current_status=old_status, current=ev)
     if errors:
         data = _event_form_data(ev) | {k: v for k, v in form.items()}
         data["is_free"] = form.get("is_free") == "on"
