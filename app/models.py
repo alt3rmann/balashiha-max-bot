@@ -277,6 +277,50 @@ class AnalyticsDaily(Base):
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class InfoPage(Base):
+    """Editable content page shown in the bot (ГТО, катки, Красная машина...).
+
+    Slugs are seeded by init_db; the admin edits title/body/links only.
+    links is a JSON-encoded list of {"label", "url"} kept as text so the
+    schema stays trivially portable across SQLite/Postgres.
+    """
+
+    __tablename__ = "info_pages"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=_uuid)
+    slug: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(500))
+    body: Mapped[str] = mapped_column(Text, default="")
+    links: Mapped[str] = mapped_column(Text, default="[]")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class PageSubscription(Base):
+    """User opted into updates of one info page (Красная машина ДВОР)."""
+
+    __tablename__ = "page_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    slug: Mapped[str] = mapped_column(String(50))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (UniqueConstraint("user_id", "slug", name="uq_pagesub_user_slug"),)
+
+
+class PageNotificationLog(Base):
+    """Audit log of manual page-update broadcasts (no dedup — sending is
+    an explicit admin click; the log only records who got what when)."""
+
+    __tablename__ = "page_notification_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
+    slug: Mapped[str] = mapped_column(String(50))
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class NotificationLog(Base):
     """Dedupe record for outbound subscription/broadcast notifications.
 

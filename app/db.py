@@ -138,6 +138,35 @@ async def _migrate_recurrence(conn) -> None:
     ))
 
 
+async def _seed_info_pages(conn) -> None:
+    """INSERT-if-missing the 4 known info pages (Phase 4).
+
+    Content lives in services/pages.py::SEED_PAGES. Rows that already exist
+    are never overwritten — the admin owns the content after seeding.
+    """
+    import json as _json
+
+    from sqlalchemy import insert, select
+
+    from .models import InfoPage
+    from .services.pages import SEED_PAGES
+
+    table = InfoPage.__table__
+    existing = set((await conn.execute(select(table.c.slug))).scalars().all())
+    import uuid as _u
+    from datetime import datetime, timezone
+
+    for seed in SEED_PAGES:
+        if seed["slug"] in existing:
+            continue
+        await conn.execute(insert(table).values(
+            id=_u.uuid4() if conn.dialect.name == "postgresql" else str(_u.uuid4()),
+            slug=seed["slug"], title=seed["title"], body=seed["body"],
+            links=_json.dumps(seed["links"], ensure_ascii=False),
+            is_active=True, updated_at=datetime.now(timezone.utc),
+        ))
+
+
 async def init_db(bind=None) -> None:
     bind = bind or engine
     async with bind.begin() as conn:
@@ -162,3 +191,4 @@ async def init_db(bind=None) -> None:
         await _migrate_event_status(conn)
         await _migrate_event_type(conn)
         await _migrate_recurrence(conn)
+        await _seed_info_pages(conn)
