@@ -227,3 +227,88 @@ async def test_bot_card_hides_draft(session):
     assert note == "Событие не найдено." and text_ is None
     note, text_, _ = await _event_card_reply(session, user, event_ref(res))
     assert note is None and "T-card-r" in text_
+
+
+# ---------------- 1.3 transitions + auto-archive ----------------
+
+LEGAL = {
+    ("draft", "announced"), ("draft", "cancelled"),
+    ("announced", "registration"), ("announced", "cancelled"), ("announced", "archive"),
+    ("announced", "draft"),  # unpublish (list toggle draft<->announced)
+    ("registration", "ongoing"), ("registration", "cancelled"), ("registration", "archive"),
+    ("ongoing", "results"), ("ongoing", "archive"),
+    ("results", "archive"),
+}
+
+
+@pytest.mark.parametrize("src", [s.value for s in EventStatus])
+@pytest.mark.parametrize("dst", [s.value for s in EventStatus])
+async def test_transition_table(session, src, dst):
+    from app.services.events import IllegalTransition, can_transition, transition_status
+    ev = _ev(f"t-{src}-{dst}", EventStatus(src))
+    session.add(ev)
+    await session.commit()
+    expected = src == dst or (src, dst) in LEGAL
+    assert can_transition(src, dst) is expected
+    if expected:
+        await transition_status(session, ev, dst)
+        assert ev.status == EventStatus(dst)
+    else:
+        with pytest.raises(IllegalTransition):
+            await transition_status(session, ev, dst)
+        assert ev.status == EventStatus(src)
+
+
+async def test_transition_syncs_legacy_flags(session):
+    from app.services.events import transition_status
+    ev = _ev("flags", EventStatus.draft, is_active=False)
+    session.add(ev)
+    await session.commit()
+    await transition_status(session, ev, EventStatus.announced)
+    assert ev.is_active is True and ev.is_cancelled is False
+    await transition_status(session, ev, EventStatus.cancelled)
+    assert ev.is_active is False and ev.is_cancelled is True
+
+
+async def test_transition_to_cancelled_cancels_pending_reminders(session):
+    from app.models import Reminder, ReminderStatus
+    from app.services import get_or_create_user, track_event
+    from app.services.events import transition_status
+    ev = _ev("rem", EventStatus.announced, days=5)
+    session.add(ev)
+    await session.commit()
+    user = await get_or_create_user(session, max_user_id=7001)
+    await track_event(session, user, ev)
+    assert (await session.execute(select(Reminder))).scalars().all()
+    await transition_status(session, ev, EventStatus.cancelled)
+    rows = (await session.execute(select(Reminder))).scalars().all()
+    assert rows and all(r.status == ReminderStatus.cancelled for r in rows)
+
+
+async def test_auto_archive(session):
+    from app.services.events import auto_archive
+    now = datetime.now(timezone.utc)
+    specs = {
+        # (status, starts_at offset, ends_at offset) -> expected status
+        "ann-old": (EventStatus.announced, -3, None, EventStatus.archive),
+        "reg-old": (EventStatus.registration, -2, None, EventStatus.archive),
+        "ong-old-end": (EventStatus.ongoing, -10, -1.5, EventStatus.archive),
+        "ong-running": (EventStatus.ongoing, -10, 2, EventStatus.ongoing),
+        "ann-recent": (EventStatus.announced, -0.5, None, EventStatus.announced),
+        "ann-future": (EventStatus.announced, 3, None, EventStatus.announced),
+        "res-recent": (EventStatus.results, -10, None, EventStatus.results),
+        "res-old": (EventStatus.results, -31, None, EventStatus.archive),
+        "draft-old": (EventStatus.draft, -60, None, EventStatus.draft),
+        "canc-old": (EventStatus.cancelled, -60, None, EventStatus.cancelled),
+    }
+    for ext, (st, s_off, e_off, _) in specs.items():
+        session.add(_ev(ext, st, days=s_off,
+                        ends_at=(now + timedelta(days=e_off)) if e_off is not None else None))
+    await session.commit()
+    moved = await auto_archive(session, now=now)
+    assert moved == 4
+    rows = {e.external_id: e for e in (await session.execute(select(Event))).scalars()}
+    for ext, (*_, expected) in specs.items():
+        assert rows[ext].status == expected, ext
+    assert rows["ann-old"].is_active is False
+    assert await auto_archive(session, now=now) == 0  # idempotent

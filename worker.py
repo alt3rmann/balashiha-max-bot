@@ -93,6 +93,14 @@ async def purge_trash() -> None:
             logger.info("trash purge: %d events deleted", len(rows))
 
 
+async def archive_finished_events() -> None:
+    """Slow-lane life-cycle housekeeping: finished events -> archive."""
+    from app.services.events import auto_archive
+
+    async with SessionLocal() as session:
+        await auto_archive(session)
+
+
 async def deliver_due_reminders(client: MaxApiClient) -> None:
     async with SessionLocal() as session:
         reminders = await due_reminders(session)
@@ -202,6 +210,7 @@ async def main() -> None:
                 last_slow_pass = now
                 analytics_backfilled = await refresh_analytics(analytics_backfilled)
                 await purge_inbox()
+                await archive_finished_events()
         except Exception:
             logger.exception("worker cycle failed")
 

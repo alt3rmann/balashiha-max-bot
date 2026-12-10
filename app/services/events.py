@@ -1,9 +1,9 @@
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Event, EventStatus
@@ -42,6 +42,92 @@ _HEX_PREFIX_RE = re.compile(r"^[0-9a-fA-F]{4,32}$")
 # Length of the public "ref" shown to users in /events output.
 USER_REF_LEN = 8
 
+
+
+# ---------------- life-cycle transitions ----------------
+
+class IllegalTransition(ValueError):
+    pass
+
+
+# Legal status moves. cancelled and archive are terminal (only the trash /
+# restore flow touches them). announced -> draft is the "unpublish" edge used
+# by the admin list toggle (draft <-> announced).
+TRANSITIONS: dict[EventStatus, frozenset[EventStatus]] = {
+    EventStatus.draft: frozenset({EventStatus.announced, EventStatus.cancelled}),
+    EventStatus.announced: frozenset({
+        EventStatus.registration, EventStatus.cancelled, EventStatus.archive, EventStatus.draft,
+    }),
+    EventStatus.registration: frozenset({
+        EventStatus.ongoing, EventStatus.cancelled, EventStatus.archive,
+    }),
+    EventStatus.ongoing: frozenset({EventStatus.results, EventStatus.archive}),
+    EventStatus.results: frozenset({EventStatus.archive}),
+    EventStatus.cancelled: frozenset(),
+    EventStatus.archive: frozenset(),
+}
+
+# Past-event auto-archive thresholds (worker slow lane).
+ARCHIVE_AFTER = timedelta(hours=24)
+RESULTS_ARCHIVE_AFTER = timedelta(days=30)
+
+
+def can_transition(src, dst) -> bool:
+    src, dst = EventStatus(src), EventStatus(dst)
+    return src == dst or dst in TRANSITIONS[src]
+
+
+def apply_status(ev: Event, new_status) -> None:
+    """Set status and keep the legacy is_active/is_cancelled flags in sync
+    (they are still read by old code paths until the Phase 6 cleanup)."""
+    new_status = EventStatus(new_status)
+    ev.status = new_status
+    ev.is_active = new_status.value in VISIBLE_STATUSES
+    ev.is_cancelled = new_status == EventStatus.cancelled
+
+
+async def transition_status(session: AsyncSession, ev: Event, new_status, *, force: bool = False) -> bool:
+    """Move an event to new_status if the table allows it.
+
+    Raises IllegalTransition otherwise (unless force=True, reserved for the
+    admin form which may correct mistakes). Moving into cancelled drops all
+    pending reminders. Returns True when the status actually changed."""
+    new_status = EventStatus(new_status)
+    old = EventStatus(ev.status) if ev.status is not None else EventStatus.draft
+    if not force and not can_transition(old, new_status):
+        raise IllegalTransition(f"{old.value} -> {new_status.value}")
+    changed = old != new_status
+    apply_status(ev, new_status)
+    ev.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    if changed and new_status == EventStatus.cancelled:
+        from .reminders import cancel_event_reminders
+        await cancel_event_reminders(session, ev.id)
+    return changed
+
+
+async def auto_archive(session: AsyncSession, now: datetime | None = None) -> int:
+    """Archive finished events. Visible statuses go to archive 24h after
+    ends_at (or starts_at when there is no end); results stay readable for
+    30 days, then archive. draft/cancelled are never touched."""
+    now = now or datetime.now(timezone.utc)
+    end = func.coalesce(Event.ends_at, Event.starts_at)
+    stmt = select(Event).where(
+        Event.deleted_at.is_(None),
+        or_(
+            and_(Event.status.in_([EventStatus(s) for s in VISIBLE_STATUSES]),
+                 end < now - ARCHIVE_AFTER),
+            and_(Event.status == EventStatus.results, end < now - RESULTS_ARCHIVE_AFTER),
+        ),
+    )
+    rows = list((await session.execute(stmt)).scalars())
+    for ev in rows:
+        apply_status(ev, EventStatus.archive)
+        ev.updated_at = now
+    if rows:
+        await session.commit()
+        logger.info("auto-archive: %d events archived", len(rows))
+    return len(rows)
 
 async def upsert_events(session: AsyncSession, events: list[EventIn], source: str = "google_sheets") -> tuple[int, int, list[uuid.UUID]]:
     """Insert new events / update existing by (source, external_id).
