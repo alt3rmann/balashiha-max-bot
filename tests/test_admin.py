@@ -162,24 +162,17 @@ async def test_list_search_and_filter(client, session, seed_event, admin_creds):
     assert "Спортивный праздник" not in r.text
 
 
-async def test_import_flag_toggle(client, session, admin_creds):
+async def test_import_endpoints_gone(client, session, admin_creds):
+    """Google Sheets import is retired: the admin page and toggle are 404,
+    and auto-import is off by default."""
     from app.services.settings import is_import_enabled
 
     await _login(client)
     r = await client.get("/admin/import")
-    assert r.status_code == 200
-    assert await is_import_enabled(session)
-
+    assert r.status_code == 404
     r = await client.post("/admin/import/toggle", follow_redirects=False)
-    assert r.status_code == 303
-    session.expire_all()
+    assert r.status_code == 404
     assert not await is_import_enabled(session)
-    row = (await session.execute(select(Setting).where(Setting.key == "import_enabled"))).scalar_one()
-    assert row.value == "0"
-
-    await client.post("/admin/import/toggle", follow_redirects=False)
-    session.expire_all()
-    assert await is_import_enabled(session)
 
 
 async def test_admin_404s(client, admin_creds):

@@ -535,25 +535,21 @@ async def event_restore_trash(request: Request, event_id: str, session: AsyncSes
 
 
 # ---------------- import ----------------
+#
+# Google Sheets import is retired: the customer enters everything in the admin
+# UI. The endpoints stay as dead ends returning 404 so old bookmarks don't
+# expose a dead control panel; the importer module itself is untouched.
 
 @router.get("/import", response_class=HTMLResponse)
 async def import_page(request: Request, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
-    enabled = await is_import_enabled(session)
-    last = await get_import_last(session)
-    return templates.TemplateResponse(request, "import.html", _ctx(
-        request, enabled=enabled, last=last, breakdown=_import_breakdown(last),
-        source_url_configured=bool(settings.google_sheets_csv_url),
-    ))
+    raise HTTPException(status_code=404)
 
 
 @router.post("/import/toggle")
 async def import_toggle(request: Request, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
-    enabled = await is_import_enabled(session)
-    await set_setting(session, IMPORT_ENABLED_KEY, "0" if enabled else "1")
-    _flash(request, "Автоимпорт выключен" if enabled else "Автоимпорт включён")
-    return RedirectResponse("/admin/import", status_code=303)
+    raise HTTPException(status_code=404)
 
 
 

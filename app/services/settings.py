@@ -64,8 +64,11 @@ async def set_setting(session: AsyncSession, key: str, value: str | None) -> Non
 
 
 async def is_import_enabled(session: AsyncSession) -> bool:
-    """Auto-import is on unless explicitly disabled in the settings table."""
-    return (await get_setting(session, IMPORT_ENABLED_KEY, "1")) != "0"
+    """Google Sheets import is disabled entirely (the customer moved data entry
+    into the admin UI). Off unless someone explicitly writes '1' into the
+    settings table; the admin toggle/page are gone, so this is effectively
+    always False."""
+    return (await get_setting(session, IMPORT_ENABLED_KEY, "0")) == "1"
 
 
 async def get_import_last(session: AsyncSession) -> dict | None:
