@@ -80,6 +80,64 @@ async def _migrate_event_type(conn) -> None:
     await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_events_block ON events (block)"))
 
 
+async def _migrate_recurrence(conn) -> None:
+    """Phase 3: recurrence columns on events, occurrence_id on reminders and
+    notification_log, dedup keys extended with occurrence_id.
+
+    event_occurrences itself comes from create_all. The old unique keys
+    (user,event,lead) / (event,user,kind) would block a second date of the
+    same series, so they are dropped (constraint or index, whichever the
+    deployment has) and replaced by the pair of indexes declared on the
+    models: partial unique for occurrence_id IS NULL + full unique with
+    occurrence_id. SQLite cannot drop a table-level constraint without a
+    rebuild; prod is Postgres, SQLite only needs the new columns/indexes.
+    Idempotent: columns added only when missing, IF [NOT] EXISTS elsewhere.
+    """
+    from sqlalchemy import text
+
+    pg = conn.dialect.name == "postgresql"
+    ts = "TIMESTAMPTZ" if pg else "DATETIME"
+    uuid_t = "UUID" if pg else "VARCHAR(36)"
+    if not await _has_column(conn, "events", "recurrence_kind"):
+        await conn.execute(text(
+            "ALTER TABLE events ADD COLUMN recurrence_kind VARCHAR(20) NOT NULL DEFAULT 'none'"
+        ))
+    if not await _has_column(conn, "events", "recurrence_days"):
+        await conn.execute(text("ALTER TABLE events ADD COLUMN recurrence_days VARCHAR(50)"))
+    if not await _has_column(conn, "events", "recurrence_until"):
+        await conn.execute(text(f"ALTER TABLE events ADD COLUMN recurrence_until {ts}"))
+    if not await _has_column(conn, "events", "duration_minutes"):
+        await conn.execute(text("ALTER TABLE events ADD COLUMN duration_minutes INTEGER"))
+    fk = " REFERENCES event_occurrences(id) ON DELETE CASCADE"
+    for table in ("reminders", "notification_log"):
+        if not await _has_column(conn, table, "occurrence_id"):
+            await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN occurrence_id {uuid_t}{fk}"))
+    if pg:
+        await conn.execute(text("ALTER TABLE reminders DROP CONSTRAINT IF EXISTS uq_reminder_user_event_lead"))
+        await conn.execute(text("DROP INDEX IF EXISTS uq_reminder_user_event_lead"))
+        await conn.execute(text("ALTER TABLE notification_log DROP CONSTRAINT IF EXISTS uq_notify_event_user_kind"))
+        await conn.execute(text("DROP INDEX IF EXISTS uq_notify_event_user_kind"))
+    await conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_reminders_occurrence_id ON reminders (occurrence_id)"
+    ))
+    await conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_reminder_lead_event_level"
+        " ON reminders (user_id, event_id, lead_minutes) WHERE occurrence_id IS NULL"
+    ))
+    await conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_reminder_lead_occ"
+        " ON reminders (user_id, event_id, lead_minutes, occurrence_id)"
+    ))
+    await conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_notify_event_level"
+        " ON notification_log (event_id, user_id, kind) WHERE occurrence_id IS NULL"
+    ))
+    await conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_notify_occ"
+        " ON notification_log (event_id, user_id, kind, occurrence_id)"
+    ))
+
+
 async def init_db(bind=None) -> None:
     bind = bind or engine
     async with bind.begin() as conn:
@@ -101,9 +159,6 @@ async def init_db(bind=None) -> None:
             await conn.execute(text(
                 "ALTER TABLE reminders DROP CONSTRAINT IF EXISTS uq_reminder_user_event"
             ))
-            await conn.execute(text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_reminder_user_event_lead"
-                " ON reminders (user_id, event_id, lead_minutes)"
-            ))
         await _migrate_event_status(conn)
         await _migrate_event_type(conn)
+        await _migrate_recurrence(conn)

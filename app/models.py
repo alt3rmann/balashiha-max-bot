@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import uuid as _uuid_mod
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, TypeDecorator, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -123,8 +123,46 @@ class Event(Base):
     # admin lists filter it out, a worker purges rows older than TRASH_DAYS.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+    # Recurrence (Phase 3). none = one-off event, Event.starts_at is the truth
+    # and no occurrence rows exist. weekly/manual: truth is event_occurrences;
+    # starts_at keeps the template time of day and tracks the next slot.
+    recurrence_kind: Mapped[str] = mapped_column(String(20), default="none", server_default="none")
+    recurrence_days: Mapped[str | None] = mapped_column(String(50), nullable=True)  # "mon,thu,sat"
+    recurrence_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (UniqueConstraint("source", "external_id", name="uq_event_source_external"),)
+
+
+RECURRENCE_KINDS: tuple[str, ...] = ("none", "weekly", "manual")
+WEEKDAY_CODES: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+class OccurrenceStatus(str, enum.Enum):
+    scheduled = "scheduled"
+    cancelled = "cancelled"
+    moved = "moved"
+
+
+class EventOccurrence(Base):
+    """One dated session of a recurring event."""
+
+    __tablename__ = "event_occurrences"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=_uuid)
+    event_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("events.id", ondelete="CASCADE"), index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[OccurrenceStatus] = mapped_column(
+        Enum(OccurrenceStatus, native_enum=False, length=20, validate_strings=True),
+        default=OccurrenceStatus.scheduled, server_default=OccurrenceStatus.scheduled.value,
+    )
+    moved_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)  # причина отмены/переноса
+    manual_edits: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (UniqueConstraint("event_id", "starts_at", name="uq_occ_event_start"),)
 
 
 class Favorite(Base):
@@ -160,6 +198,10 @@ class Reminder(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
     event_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("events.id", ondelete="CASCADE"))
+    # Set for reminders on one date of a recurring event (Phase 3/5).
+    occurrence_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUIDType, ForeignKey("event_occurrences.id", ondelete="CASCADE"), nullable=True, index=True,
+    )
     fire_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     # Which lead interval this row belongs to (1440 = за сутки). Allows several
     # pending reminders per user+event, one per configured interval.
@@ -167,7 +209,14 @@ class Reminder(Base):
     status: Mapped[ReminderStatus] = mapped_column(Enum(ReminderStatus), default=ReminderStatus.pending, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
-    __table_args__ = (UniqueConstraint("user_id", "event_id", "lead_minutes", name="uq_reminder_user_event_lead"),)
+    # One reminder per (user, event, interval) for one-off events and per
+    # (user, occurrence, interval) for dates of a series. NULLs are distinct
+    # in unique keys, so the event-level case is a partial unique index.
+    __table_args__ = (
+        Index("uq_reminder_lead_event_level", "user_id", "event_id", "lead_minutes", unique=True,
+              sqlite_where=text("occurrence_id IS NULL"), postgresql_where=text("occurrence_id IS NULL")),
+        Index("uq_reminder_lead_occ", "user_id", "event_id", "lead_minutes", "occurrence_id", unique=True),
+    )
 
 
 class ErrorReport(Base):
@@ -242,6 +291,16 @@ class NotificationLog(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
     # kind: new / change / cancel
     kind: Mapped[str] = mapped_column(String(20))
+    # Set for notices about one date of a recurring event; NULL = event-level.
+    occurrence_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUIDType, ForeignKey("event_occurrences.id", ondelete="CASCADE"), nullable=True,
+    )
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
-    __table_args__ = (UniqueConstraint("event_id", "user_id", "kind", name="uq_notify_event_user_kind"),)
+    # Dedup key (event, user, kind, occurrence); NULL occurrence handled by a
+    # partial unique index because NULLs never collide in a unique key.
+    __table_args__ = (
+        Index("uq_notify_event_level", "event_id", "user_id", "kind", unique=True,
+              sqlite_where=text("occurrence_id IS NULL"), postgresql_where=text("occurrence_id IS NULL")),
+        Index("uq_notify_occ", "event_id", "user_id", "kind", "occurrence_id", unique=True),
+    )
