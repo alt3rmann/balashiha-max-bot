@@ -59,7 +59,9 @@ async def _events_screen(
     text_query: str | None = None,
 ):
     state = state or ui.DEFAULT_FILTER
-    categories = await services.list_categories(session, limit=ui.MAX_FILTER_CATEGORIES)
+    event_type, block = ui.scope_filter(state.scope)
+    categories = await services.list_categories(
+        session, limit=ui.MAX_FILTER_CATEGORIES, event_type=event_type, block=block)
     subs = await services.list_subscriptions(session, user) if user is not None else []
     subscribed_categories = {s.category for s in subs if s.category}
     start, end = ui.period_bounds(state.per)
@@ -72,6 +74,8 @@ async def _events_screen(
         end=end,
         age_min=age_min,
         age_max=age_max,
+        event_type=event_type,
+        block=block,
         limit=ui.PAGE_SIZE + 1,
         offset=state.offset,
     )
@@ -83,8 +87,17 @@ async def _events_screen(
         end=end,
         age_min=age_min,
         age_max=age_max,
+        event_type=event_type,
+        block=block,
     )
     has_more = len(events) > ui.PAGE_SIZE
+    page = events[: ui.PAGE_SIZE]
+
+    # recurring events show once with the nearest upcoming occurrence date;
+    # series with no future sessions left are dropped from the afisha.
+    from ..services.recurrence import display_dates_for, is_recurring
+    display_dates = await display_dates_for(session, page)
+    page = [ev for ev in page if not is_recurring(ev) or ev.id in display_dates]
 
     title = "📅 Афиша"
     if text_query:
@@ -94,14 +107,16 @@ async def _events_screen(
         if label:
             title += f": {label}"
     return ui.events_list_view(
-        events[: ui.PAGE_SIZE], state.offset, has_more,
+        page, state.offset, has_more,
         title=title, filter_state=state, total=total, categories=categories,
-        subscribed_categories=subscribed_categories,
+        subscribed_categories=subscribed_categories, display_dates=display_dates,
     )
 
 
 async def _category_picker(session: AsyncSession, state: ui.FilterState):
-    categories = await services.list_categories(session, limit=ui.MAX_FILTER_CATEGORIES)
+    event_type, block = ui.scope_filter(state.scope)
+    categories = await services.list_categories(
+        session, limit=ui.MAX_FILTER_CATEGORIES, event_type=event_type, block=block)
     return ui.category_picker_view(categories, state)
 
 
@@ -126,18 +141,33 @@ async def _event_card_reply(session: AsyncSession, user, arg: str | None):
         # drafts were never published: a stale link must not leak them
         return "Событие не найдено.", None, None
     is_fav = await services.is_tracked(session, user, event.id)
-    text, att = ui.event_card(event, back, is_favorite=is_fav)
+    occurrences = None
+    occ_reminded = None
+    from ..services.recurrence import is_recurring, upcoming_occurrences
+    if is_recurring(event):
+        occurrences = await upcoming_occurrences(session, event, limit=ui.OCCURRENCE_SCHEDULE_ROWS)
+        occ_reminded = await services.list_occ_reminded(session, user, event.id)
+    text, att = ui.event_card(
+        event, back, is_favorite=is_fav, occurrences=occurrences, occ_reminded=occ_reminded)
     return None, text, att
 
 
 async def _do_favorite(session: AsyncSession, user, arg: str):
-    """'ev:fav' is the tracking toggle-on: favorite + reminders in one action."""
+    """'ev:fav' is the tracking toggle-on: favorite + reminders in one action.
+    Recurring series track schedule CHANGES only — the note says so."""
     ref, _ = _split_ref_back(arg)
     event = await services.get_event_by_user_ref(session, ref)
     if event is None:
         return "Событие не найдено.", None, None
     ok = await services.track_event(session, user, event)
-    note = "Отслеживаю — напомню перед началом 🔔" if ok else "Уже отслеживается 🔔"
+    from ..services.recurrence import is_recurring
+    if is_recurring(event):
+        note = (
+            "Отслеживаю — пришлю изменения расписания 🔔" if ok
+            else "Уже отслеживается 🔔"
+        )
+    else:
+        note = "Отслеживаю — напомню перед началом 🔔" if ok else "Уже отслеживается 🔔"
     _, text, att = await _event_card_reply(session, user, arg)
     return note, text, att
 
@@ -280,6 +310,103 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
     if action == "help":
         text, att = ui.help_screen()
         return None, text, att
+
+    # ---------- navigation tree (Phase 5) ----------
+    if action == "comp":
+        text, att = ui.competition_role_view()
+        return None, text, att
+    if action == "comp:role":
+        role = (arg or "").strip()
+        if role == "p":
+            categories = await services.list_categories(
+                session, limit=ui.MAX_FILTER_CATEGORIES, event_type="competition")
+            text, att = ui.nav_sport_picker_view(
+                categories, "c", back_payload="comp",
+                title="🏅 Выбери вид спорта — покажу соревнования по нему:")
+            return None, text, att
+        if role == "z":
+            state = ui.FilterState(scope="c")
+            text, att = await _events_screen(session, state, user=user)
+            return None, text, att
+    if action == "mass":
+        if arg is None:
+            text, att = ui.mass_blocks_view()
+            return None, text, att
+        # mass:<something> fell through to the branches below
+    if action == "mass:sched":
+        if arg is None:
+            text, att = ui.mass_sched_view()
+            return None, text, att
+        sub = arg.strip()
+        if sub in ("parks", "grounds"):
+            locations = await services.list_block_locations(session, sub)
+            text, att = ui.location_picker_view(locations, sub)
+            return None, text, att
+        if sub == "ice":
+            titles = {}
+            for slug, _fallback in ui.ICE_PAGE_SLUGS:
+                page = await services.get_page_by_slug(session, slug)
+                if page is not None:
+                    titles[slug] = page.title
+            text, att = ui.ice_view(titles)
+            return None, text, att
+    if action == "mass:loc":
+        parsed = ui.parse_loc_payload(arg or "")
+        if parsed is not None:
+            block, idx = parsed
+            locations = await services.list_block_locations(session, block)
+            if 0 <= idx < len(locations):
+                location = locations[idx]
+                events = await services.list_location_events(session, block, location)
+                from ..services.recurrence import display_dates_for
+                display_dates = await display_dates_for(session, events)
+                text, att = ui.location_schedule_view(events, location, block, idx, display_dates)
+                return None, text, att
+        return "Место не найдено — возможно, расписание изменилось.", None, None
+    if action == "mass:events":
+        state = ui.FilterState(per="m", scope="m")
+        text, att = await _events_screen(session, state, user=user)
+        return None, text, att
+    if action == "mass:long":
+        categories = await services.list_categories(
+            session, limit=ui.MAX_FILTER_CATEGORIES, event_type="mass", block="longevity")
+        text, att = ui.nav_sport_picker_view(
+            categories, "l", back_payload="mass",
+            title="🌿 Активное долголетие — выбери вид активности:")
+        return None, text, att
+    if action == "mass:gto":
+        page = await services.get_page_by_slug(session, "gto")
+        if page is None:
+            return "Страница не найдена — возможно, её сняли с публикации.", None, None
+        subscribed = await services.is_page_subscribed(session, user, "gto")
+        text, att = ui.info_page_view(page, subscribed=subscribed, back="mass")
+        return None, text, att
+
+    if action.startswith("occrem"):
+        # occrem:<occ-hex>[:<back>] — per-date reminder toggle
+        occ_hex = action[len("occrem:"):] if action.startswith("occrem:") else ""
+        from ..services.recurrence import get_occurrence_by_hex, is_recurring, upcoming_occurrences
+        occ = await get_occurrence_by_hex(session, occ_hex)
+        if occ is None:
+            return "Дата не найдена — расписание могло измениться.", None, None
+        if getattr(occ.status, "value", occ.status) == "cancelled":
+            return "Эта дата отменена — напоминание не ставится.", None, None
+        reminding = await services.toggle_occurrence_reminder(session, user, occ)
+        day = ui.fmt_dt(occ.starts_at, "%d.%m")
+        note = (
+            f"Напомню про {day} 🔔" if reminding
+            else f"Напоминание на {day} снято 🔕"
+        )
+        event = await services.get_event(session, occ.event_id)
+        if event is None:
+            return note, None, None
+        is_fav = await services.is_tracked(session, user, event.id)
+        occurrences = await upcoming_occurrences(session, event, limit=ui.OCCURRENCE_SCHEDULE_ROWS)
+        occ_reminded = await services.list_occ_reminded(session, user, event.id)
+        text, att = ui.event_card(
+            event, arg, is_favorite=is_fav, occurrences=occurrences, occ_reminded=occ_reminded)
+        return note, text, att
+
     if action == "ev:list":
         try:
             offset = int(arg or 0)
@@ -325,7 +452,12 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             idx = int(parts[0])
         except ValueError:
             return "Вид спорта не найден.", None, None
-        categories = await services.list_categories(session, limit=ui.MAX_FILTER_CATEGORIES)
+        # the index is into the SAME scoped list the afisha rendered, so
+        # resolve scope from the carried filter state before loading categories
+        state = ui.parse_filter_code(parts[1]) if len(parts) > 1 else ui.FilterState(cat=idx)
+        event_type, block = ui.scope_filter(state.scope)
+        categories = await services.list_categories(
+            session, limit=ui.MAX_FILTER_CATEGORIES, event_type=event_type, block=block)
         if not (0 <= idx < len(categories)):
             return "Вид спорта не найден.", None, None
         category = categories[idx]
@@ -337,7 +469,8 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             await services.add_subscription(session, user, category)
             note = f"Подписался на «{category}» 🔔 Пришлю новые события этого вида."
         # Return to the same filtered afisha page with the button state updated.
-        state = ui.parse_filter_code(parts[1]) if len(parts) > 1 else ui.FilterState(cat=idx)
+        if state.cat < 0:
+            state = ui.FilterState(cat=idx, scope=state.scope)
         text, att = await _events_screen(session, state, user=user)
         return note, text, att
     if action == "noop":
@@ -407,7 +540,7 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         if page is None:
             return "Страница не найдена — возможно, её сняли с публикации.", None, None
         subscribed = await services.is_page_subscribed(session, user, slug)
-        text, att = ui.info_page_view(page, subscribed=subscribed)
+        text, att = ui.info_page_view(page, subscribed=subscribed, back=(arg or "").strip() or None)
         return None, text, att
 
     logger.info("unknown callback payload: %r", callback.get("payload"))

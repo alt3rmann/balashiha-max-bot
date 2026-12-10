@@ -109,6 +109,37 @@ async def extend_recurring_events() -> None:
         await rolling_extend(session)
 
 
+async def resolve_reminder_delivery(session, reminder) -> tuple:
+    """Resolve when/what a pending reminder fires for.
+
+    Returns (starts_at, skip). Occurrence reminders take their time from the
+    occurrence, not the event; a cancelled or missing occurrence means the
+    date must not fire (double safety — cancel_occurrence already cancels
+    pending rows)."""
+    from app.models import Event, EventOccurrence, OccurrenceStatus
+    from sqlalchemy import select as _select
+
+    event = (
+        await session.execute(_select(Event).where(Event.id == reminder.event_id))
+    ).scalar_one_or_none()
+    from app.services.events import is_event_visible
+    if event is None or not is_event_visible(event):
+        return None, True
+
+    starts = event.starts_at
+    if reminder.occurrence_id is not None:
+        occ = (
+            await session.execute(
+                _select(EventOccurrence).where(EventOccurrence.id == reminder.occurrence_id))
+        ).scalar_one_or_none()
+        if occ is None or occ.status == OccurrenceStatus.cancelled:
+            return None, True
+        starts = occ.starts_at
+    if starts.tzinfo is None:
+        starts = starts.replace(tzinfo=timezone.utc)
+    return starts, False
+
+
 async def deliver_due_reminders(client: MaxApiClient) -> None:
     async with SessionLocal() as session:
         reminders = await due_reminders(session)
@@ -116,13 +147,10 @@ async def deliver_due_reminders(client: MaxApiClient) -> None:
             event = (
                 await session.execute(select(Event).where(Event.id == reminder.event_id))
             ).scalar_one_or_none()
-            from app.services.events import is_event_visible
-            if event is None or not is_event_visible(event):
+            starts, skip = await resolve_reminder_delivery(session, reminder)
+            if skip or event is None:
                 await mark_sent(session, reminder)
                 continue
-            starts = event.starts_at
-            if starts.tzinfo is None:
-                starts = starts.replace(tzinfo=timezone.utc)
             msk = starts.astimezone(ZoneInfo("Europe/Moscow"))
             lines = [f"⏰ Напоминание ({lead_label(reminder.lead_minutes)} до начала):",
                      f"🎫 {event.title}",
