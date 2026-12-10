@@ -78,7 +78,7 @@ async def test_events_list_shows_card_not_full_uuid(session, seed_event):
 @pytest.mark.asyncio
 async def test_help_is_human_friendly():
     assert "/report" in ui.HELP_TEXT
-    assert "Афиша" in ui.HELP_TEXT
+    assert "Соревнования" in ui.HELP_TEXT
 
 
 @pytest.mark.asyncio
