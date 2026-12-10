@@ -78,8 +78,8 @@ SEED_PAGES: list[dict] = [
         "title": "Красная машина ДВОР",
         "body": _RED_MACHINE_BODY,
         "links": [
-            {"label": "Ссылка для регистрации на субботу", "url": ""},
-            {"label": "Ссылка для регистрации на воскресенье", "url": ""},
+            {"label": "Ссылка для регистрации на субботу", "url": "https://placeholder.example/registration-saturday"},
+            {"label": "Ссылка для регистрации на воскресенье", "url": "https://placeholder.example/registration-sunday"},
         ],
     },
     {
