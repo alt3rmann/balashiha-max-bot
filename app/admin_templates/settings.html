@@ -13,8 +13,8 @@
   <form method="post" action="/admin/settings" class="form-grid" style="padding: 18px 20px;">
     <div class="field span-2">
       <label for="f-leads">Интервалы напоминаний, в часах</label>
-      <input id="f-leads" type="text" name="reminder_leads" value="{{ reminder_leads }}" placeholder="24,12" inputmode="numeric" maxlength="100">
-      <span class="hint">Через запятую, в часах до начала события. Например «24,12» — за сутки и за 12 часов. Интервалы, до которых осталось меньше времени, чем уже прошло, при подписке просто не создаются. Применяется к новым подпискам; уже созданные напоминания не пересчитываются.</span>
+      <input id="f-leads" type="text" name="reminder_leads" value="{{ reminder_leads }}" placeholder="24,2" inputmode="numeric" maxlength="100">
+      <span class="hint">Через запятую, в часах до начала события. Например «24,2» — за сутки и за 2 часа. Интервалы, до которых осталось меньше времени, чем уже прошло, при подписке просто не создаются. Применяется к новым подпискам; уже созданные напоминания не пересчитываются.</span>
       {% if leads_error %}<span class="field-error" style="display:inline-flex">{{ leads_error }}</span>{% endif %}
     </div>
     <div class="span-2">

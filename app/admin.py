@@ -1282,7 +1282,7 @@ async def settings_save(request: Request, session: AsyncSession = Depends(get_se
             continue
         leads.append(h)
     if bad or not leads:
-        err = "Интервалы — целые часы через запятую, например 24,12" + (f". Не понял: {', '.join(bad)}" if bad else "")
+        err = "Интервалы — целые часы через запятую, например 24,2" + (f". Не понял: {', '.join(bad)}" if bad else "")
         return templates.TemplateResponse(request, "settings.html", _ctx(
             request, reminder_leads=raw, leads_error=err,
         ), status_code=422)
