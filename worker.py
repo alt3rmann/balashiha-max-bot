@@ -101,6 +101,14 @@ async def archive_finished_events() -> None:
         await auto_archive(session)
 
 
+async def extend_recurring_events() -> None:
+    """Slow lane: keep weekly series materialised GENERATION_HORIZON_WEEKS ahead."""
+    from app.services.recurrence import rolling_extend
+
+    async with SessionLocal() as session:
+        await rolling_extend(session)
+
+
 async def deliver_due_reminders(client: MaxApiClient) -> None:
     async with SessionLocal() as session:
         reminders = await due_reminders(session)
@@ -210,6 +218,7 @@ async def main() -> None:
                 last_slow_pass = now
                 analytics_backfilled = await refresh_analytics(analytics_backfilled)
                 await purge_inbox()
+                await extend_recurring_events()
                 await archive_finished_events()
         except Exception:
             logger.exception("worker cycle failed")
