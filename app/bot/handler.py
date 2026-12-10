@@ -262,8 +262,44 @@ async def _handle_free_text(session: AsyncSession, text: str, user) -> tuple[str
     return rtext, att
 
 
+async def _handle_pending_state(session: AsyncSession, text: str, user) -> tuple[str, list | None] | None:
+    """Stateful input intercept (Phase 6): runs BEFORE sport_match — a pending
+    prompt owns the next plain-text message no matter how sport-like it looks.
+    Returns None when there is no active state (normal handling continues).
+    Slash-commands bypass the state on purpose."""
+    if text.strip().startswith("/"):
+        return None
+    state = await services.get_user_state(session, user)
+    if state is None:
+        return None
+    if state.state == "awaiting_question":
+        await services.add_organizer_question(session, user, text)
+        await services.clear_user_state(session, user)
+        return (
+            "Принял, передал организаторам ✅ Спасибо!\n"
+            "Ответим в меру возможностей — а пока можно посмотреть афишу.",
+            ui.main_menu()[1],
+        )
+    if state.state == "awaiting_feedback_comment":
+        feedback_id = state.payload or ""
+        saved = feedback_id.isdigit() and await services.save_feedback_comment(session, int(feedback_id), text)
+        await services.clear_user_state(session, user)
+        if saved:
+            return "Спасибо, записал! Это очень помогает организаторам 🙌", None
+        return "Спасибо! 🙌", None
+    # unknown stale state: drop it, treat the message normally
+    await services.clear_user_state(session, user)
+    return None
+
+
 async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, list | None]:
     """Text commands — kept working, now returning (text, attachments)."""
+    # pending multi-step input owns the next plain-text message; this check
+    # must precede sport_match so a question like «хоккей» isn't misread
+    # as a sport search while the bot waits for the question text
+    pending = await _handle_pending_state(session, text, user)
+    if pending is not None:
+        return pending
     parts = text.split(maxsplit=1)
     cmd = parts[0].lower().lstrip("/")
     arg = parts[1].strip() if len(parts) > 1 else ""
@@ -310,6 +346,33 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
     if action == "help":
         text, att = ui.help_screen()
         return None, text, att
+
+    # ---------- service scenarios (Phase 6) ----------
+    if action == "ask":
+        await services.set_user_state(session, user, "awaiting_question")
+        text, att = ui.question_prompt()
+        return None, text, att
+    if action == "fb:skip":
+        # «пропустить» on the optional-comment prompt: just drop the state
+        await services.clear_user_state(session, user)
+        return "Спасибо за оценку! 🙌", "Понял, без комментария.", None
+    if action.startswith("fb:"):
+        # fb:<ref>:up|down — post-event rating from the «Как прошло?» message
+        # (parse_payload folds the first two segments into the action)
+        ref = action[3:]
+        rating = (arg or "").strip()
+        if rating not in ("up", "down"):
+            return "Кнопка устарела — открой меню заново.", None, None
+        event = await services.get_event_by_user_ref(session, ref)
+        if event is None:
+            return "Событие не найдено.", None, None
+        fb = await services.save_rating(session, user, event.id, rating)
+        if fb is None:
+            return "Не понял оценку.", None, None
+        await services.set_user_state(session, user, "awaiting_feedback_comment", payload=str(fb.id))
+        text, att = ui.feedback_comment_prompt()
+        note = "👍 Записал!" if rating == "up" else "👎 Записал."
+        return note, text, att
 
     # ---------- navigation tree (Phase 5) ----------
     if action == "comp":

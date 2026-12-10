@@ -5,6 +5,8 @@ from .subscriptions import add_subscription, list_subscriptions, remove_subscrip
 from .reminders import schedule_reminder, due_reminders, mark_sent, has_pending_reminder, cancel_pending_reminders, cancel_event_reminders
 from .tracking import track_event, untrack_event, is_tracked, list_tracked, toggle_occurrence_reminder, list_occ_reminded
 from .reports import add_error_report
+from .states import set_user_state, get_user_state, clear_user_state
+from .feedback import add_organizer_question, save_rating, save_feedback_comment
 from .pages import (
     get_page_by_slug, is_page_subscribed, list_page_subscribers,
     notify_page_subscribers, parse_links as parse_page_links, toggle_page_subscription,
