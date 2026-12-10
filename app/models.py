@@ -172,6 +172,9 @@ class Favorite(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
     event_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("events.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Post-event feedback dedup (Phase 6.3): the worker stamps this when the
+    # «Как прошло?» request is sent, so a re-run never asks twice.
+    feedback_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (UniqueConstraint("user_id", "event_id", name="uq_fav_user_event"),)
 
@@ -227,6 +230,54 @@ class ErrorReport(Base):
     event_id: Mapped[uuid.UUID | None] = mapped_column(UUIDType, ForeignKey("events.id", ondelete="SET NULL"), nullable=True)
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class UserState(Base):
+    """Pending multi-step input of one bot user (Phase 6) — the first
+    stateful input in an otherwise stateless bot. One active state per user;
+    expires_at makes abandoned prompts die on their own (TTL in services)."""
+
+    __tablename__ = "user_states"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True,
+    )
+    # awaiting_question | awaiting_feedback_comment
+    state: Mapped[str] = mapped_column(String(50))
+    payload: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON-ish free data
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class OrganizerQuestion(Base):
+    """«Вопрос организаторам» inbox row (Phase 6.2). Statuses: new/answered —
+    the admin reads and flips by hand; there is no in-bot reply channel."""
+
+    __tablename__ = "organizer_questions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="new", server_default="new", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class EventFeedback(Base):
+    """Post-event rating (Phase 6.3). One row per user+event: tapping the
+    other button re-rates in place instead of duplicating. The comment is
+    optional and arrives as a separate message after the rating."""
+
+    __tablename__ = "event_feedback"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("users.id", ondelete="CASCADE"))
+    event_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("events.id", ondelete="CASCADE"))
+    # up | down
+    rating: Mapped[str] = mapped_column(String(10))
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    __table_args__ = (UniqueConstraint("user_id", "event_id", name="uq_feedback_user_event"),)
 
 
 class Setting(Base):

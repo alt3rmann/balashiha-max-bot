@@ -138,6 +138,17 @@ async def _migrate_recurrence(conn) -> None:
     ))
 
 
+async def _migrate_feedback(conn) -> None:
+    """Phase 6.3: favorites.feedback_requested_at for the «Как прошло?» dedup.
+    The user_states / organizer_questions / event_feedback tables come from
+    create_all. Idempotent: the column is added only when missing."""
+    from sqlalchemy import text
+
+    ts = "TIMESTAMPTZ" if conn.dialect.name == "postgresql" else "DATETIME"
+    if not await _has_column(conn, "favorites", "feedback_requested_at"):
+        await conn.execute(text(f"ALTER TABLE favorites ADD COLUMN feedback_requested_at {ts}"))
+
+
 async def _seed_info_pages(conn) -> None:
     """INSERT-if-missing the 4 known info pages (Phase 4).
 
@@ -191,4 +202,5 @@ async def init_db(bind=None) -> None:
         await _migrate_event_status(conn)
         await _migrate_event_type(conn)
         await _migrate_recurrence(conn)
+        await _migrate_feedback(conn)
         await _seed_info_pages(conn)
