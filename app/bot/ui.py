@@ -38,6 +38,8 @@ Callback payload grammar (all short, <= 64 chars):
                              categories list rendered on the sub:menu screen)
     sub:all                  subscribe to everything
     sub:list                 my subscriptions
+    pg:<slug>                  show info page (ГТО, катки, Красная машина)
+    pg:sub:<slug>              toggle update-subscription of the info page
 """
 
 from __future__ import annotations
@@ -512,6 +514,39 @@ def my_subscriptions_view(my_subs) -> tuple[str, list[dict[str, Any]]]:
     return text, keyboard(
         [cb("🔔 К категориям", "sub:menu"), cb("🏠 Меню", "menu")],
     )
+
+
+# ---------- info pages (Phase 4) ----------
+
+TRACKABLE_PAGE_SLUGS = ("ice-red-machine",)
+
+
+def info_page_view(page, *, subscribed: bool = False) -> tuple[str, list[dict[str, Any]]]:
+    """Content page screen: title, body trimmed to TEXT_LIMIT, links as text
+    lines (MAX has no link buttons in this codebase), plus the tracking
+    toggle on the red-machine page only. «Назад» goes to the main menu until
+    Phase 5 wires the real navigation tree."""
+    lines = [page.title, ""]
+    for link in services.parse_page_links(page):
+        lines.append(f"🔗 {link.get('label') or 'Ссылка'}: {link['url']}")
+    if services.parse_page_links(page):
+        lines.append("")
+    body = (page.body or "").strip()
+    budget = TEXT_LIMIT - sum(len(x) + 1 for x in lines) - 10
+    if len(body) > budget:
+        body = body[: max(0, budget)].rstrip() + "…"
+    if body:
+        lines.append(body)
+
+    rows: list[list[dict[str, Any]]] = []
+    if page.slug in TRACKABLE_PAGE_SLUGS:
+        label = "🔕 Не отслеживать" if subscribed else "🔔 Отслеживать"
+        rows.append([cb(label, f"pg:sub:{page.slug}")])
+    rows.append([cb("◀️ Назад", "menu"), cb("🏠 Меню", "menu")])
+    text = "\n".join(lines)
+    if len(text) > TEXT_LIMIT:
+        text = text[:TEXT_LIMIT - 1].rstrip() + "…"
+    return text, keyboard(*rows)
 
 
 # ---------- payload parsing ----------

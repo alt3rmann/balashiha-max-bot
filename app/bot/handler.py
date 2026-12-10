@@ -387,6 +387,29 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             return f"Готово 🔔 Сообщу, когда появятся события по «{cat}».", None, None
         return "Категория не найдена.", None, None
 
+    if action == "pg:sub":
+        slug = (arg or "").strip()
+        page = await services.get_page_by_slug(session, slug)
+        if page is None or slug not in ui.TRACKABLE_PAGE_SLUGS:
+            return "Страница не найдена.", None, None
+        subscribed = await services.toggle_page_subscription(session, user, slug)
+        note = (
+            "Отслеживаю обновления 🔔 Пришлю сообщение, когда организаторы выложат новые ссылки."
+            if subscribed else "Больше не отслеживается 🔕"
+        )
+        text, att = ui.info_page_view(page, subscribed=subscribed)
+        return note, text, att
+
+    if action.startswith("pg:") or action == "pg":
+        slug = arg if action == "pg" else action[3:]
+        slug = (slug or "").strip()
+        page = await services.get_page_by_slug(session, slug)
+        if page is None:
+            return "Страница не найдена — возможно, её сняли с публикации.", None, None
+        subscribed = await services.is_page_subscribed(session, user, slug)
+        text, att = ui.info_page_view(page, subscribed=subscribed)
+        return None, text, att
+
     logger.info("unknown callback payload: %r", callback.get("payload"))
     return "Кнопка устарела — открой меню заново.", None, None
 
