@@ -14,7 +14,7 @@ from app.bot import MaxApiClient
 from app.config import settings
 from app.db import SessionLocal, init_db
 from app.importer import GoogleSheetsImporter
-from app.models import Event
+from app.models import Event, EventStatus
 from app.services import due_reminders, inbox, mark_sent, upsert_events
 from app.services.settings import lead_label
 from sqlalchemy import select
@@ -177,6 +177,77 @@ async def deliver_due_reminders(client: MaxApiClient) -> None:
             await mark_sent(session, reminder)
 
 
+async def deliver_feedback_requests(client: MaxApiClient) -> None:
+    """Slow-lane feedback pass over the app's own session factory."""
+    await send_feedback_requests(client, session_factory=SessionLocal)
+
+
+async def send_feedback_requests(client: MaxApiClient, session_factory=None) -> dict:
+    """Post-event feedback (Phase 6.3): one «Как прошло?» per tracker.
+
+    Window: the event ended 3-24h ago (ends_at, falling back to starts_at —
+    most events in the sheet have no explicit end). Recurring series are
+    skipped: they don't end. Dedup: Favorite.feedback_requested_at is stamped
+    after a successful (or suppressed) send, so re-runs never ask twice."""
+    from app.bot.ui import cb, keyboard
+    from app.models import Favorite, User
+
+    factory = session_factory or SessionLocal
+    now = datetime.now(timezone.utc)
+    stats = {"asked": 0, "failed": 0}
+    async with factory() as session:
+        candidates = list((await session.execute(
+            select(Event, Favorite, User)
+            .join(Favorite, Favorite.event_id == Event.id)
+            .join(User, User.id == Favorite.user_id)
+            .where(
+                Favorite.feedback_requested_at.is_(None),
+                Event.deleted_at.is_(None),
+                Event.recurrence_kind == "none",
+                Event.status.in_([
+                    EventStatus.announced, EventStatus.registration,
+                    EventStatus.ongoing, EventStatus.results, EventStatus.archive,
+                ]),
+            )
+        )).all())
+        for event, fav, user in candidates:
+            end = event.ends_at or event.starts_at
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            age = now - end
+            if not (timedelta(hours=3) <= age <= timedelta(hours=24)):
+                continue
+            ref = str(event.id).replace("-", "")[:8]
+            text = (
+                f"Как прошло «{event.title}»? 🙂\n"
+                "Пара секунд — оцени, пожалуйста: это помогает организаторам "
+                "понять, что нравится жителям."
+            )
+            attachments = keyboard([
+                cb("👍 Понравилось", f"fb:{ref}:up"),
+                cb("👎 Не очень", f"fb:{ref}:down"),
+            ])
+            sent = False
+            if client.token:
+                try:
+                    await client.send_message(user_id=user.max_user_id, text=text, attachments=attachments)
+                    sent = True
+                except Exception:
+                    logger.exception("feedback request failed user=%s event=%s", user.max_user_id, event.id)
+                    stats["failed"] += 1
+                    continue
+            else:
+                logger.info("feedback request suppressed (no token): %s", text[:60])
+                sent = True  # don't re-attempt in token-less environments
+            if sent:
+                fav.feedback_requested_at = now
+                stats["asked"] += 1
+        await session.commit()
+    if stats["asked"] or stats["failed"]:
+        logger.info("feedback requests: %d sent, %d failed", stats["asked"], stats["failed"])
+    return stats
+
+
 INBOX_RETENTION_DAYS = 183  # ~6 months
 
 
@@ -248,6 +319,7 @@ async def main() -> None:
                 await purge_inbox()
                 await extend_recurring_events()
                 await archive_finished_events()
+                await deliver_feedback_requests(client)
         except Exception:
             logger.exception("worker cycle failed")
 
