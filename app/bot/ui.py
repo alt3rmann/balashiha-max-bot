@@ -7,7 +7,7 @@ Callback payload grammar (all short, <= 64 chars):
     menu                     main menu
     help                     help screen
     ev:list:<offset>         events list page (no filters; legacy)
-    ev:fl:<cat>:<per>:<age>:<off>
+    ev:fl:<cat>:<per>:<age>:<off>[:<scope>]
                              events list page with a filter state:
                                cat = category index into list_categories
                                      ('-' = any)
@@ -17,6 +17,22 @@ Callback payload grammar (all short, <= 64 chars):
                                      a adults 18-54 | s seniors 55+ |
                                      x any
                                off = pagination offset
+                               scope = '' global | c competitions |
+                                       m mass_events block | l longevity block
+    comp                     competitions branch: participant/viewer question
+    comp:role:p              participant: competition-sport picker
+    comp:role:z              viewer: afisha of all competitions
+    mass                     fizkultura branch: 4 blocks
+    mass:sched               system schedule: parks/grounds/ice
+    mass:sched:parks         park-zone picker (distinct block=parks locations)
+    mass:sched:grounds       ground picker (distinct block=grounds locations)
+    mass:sched:ice           ice-rink info-page links
+    mass:loc:<blk>:<idx>     schedule of one park/ground (index into its
+                             distinct-location list; blk p=parks g=grounds)
+    mass:events              afisha of mass_events (default period month)
+    mass:long                longevity-sport picker
+    occrem:<occ-hex>         toggle a reminder on one occurrence date
+    pg:<slug>[:<back>]       info page; back codes: mass, ice (default menu)
     ev:fcat:<cat>:<per>:<age>
                              category picker for the given filter state
     ev:fper:<cat>:<per>:<age>
@@ -88,15 +104,19 @@ class FilterState:
 
     cat: index into services.list_categories or -1 for "any category".
     per/age: one-letter codes, see PERIOD_CODES / AGE_CODES ('a'/'x' = unset).
+    scope: '' global | 'c' competition branch | 'm' mass_events | 'l' longevity.
+           The category index is into the scope-filtered category list.
     """
     cat: int = -1
     per: str = "a"
     age: str = "x"
     offset: int = 0
+    scope: str = ""
 
     def list_payload(self, offset: int | None = None) -> str:
         off = self.offset if offset is None else offset
-        return f"ev:fl:{self.cat}:{self.per}:{self.age}:{off}"
+        base = f"ev:fl:{self.cat}:{self.per}:{self.age}:{off}"
+        return f"{base}:{self.scope}" if self.scope else base
 
     def picker_payload(self, kind: str) -> str:
         """kind: 'fcat' | 'fper' | 'fage' — open picker keeping this state."""
@@ -105,7 +125,8 @@ class FilterState:
     def view_payload(self, ref: str, offset: int | None = None) -> str:
         """Event-card payload that can navigate back to this filtered page."""
         off = self.offset if offset is None else offset
-        return f"ev:view:{ref}:{self.cat}:{self.per}:{self.age}:{off}"
+        base = f"ev:view:{ref}:{self.cat}:{self.per}:{self.age}:{off}"
+        return f"{base}:{self.scope}" if self.scope else base
 
     def is_empty(self) -> bool:
         return self.cat < 0 and self.per == "a" and self.age == "x"
@@ -113,9 +134,36 @@ class FilterState:
 
 DEFAULT_FILTER = FilterState()
 
+# scope code -> (event_type, block) narrowing for list/count queries and
+# the category list. '' is the legacy global afisha (no narrowing).
+SCOPE_FILTERS: dict[str, tuple[str | None, str | None]] = {
+    "": (None, None),
+    "c": ("competition", None),
+    "m": ("mass", "mass_events"),
+    "l": ("mass", "longevity"),
+}
+
+
+def scope_filter(scope: str) -> tuple[str | None, str | None]:
+    return SCOPE_FILTERS.get(scope or "", (None, None))
+
+
+def scoped_back_payload(state: "FilterState") -> str | None:
+    """Fixed parent screen of a scoped afisha (deterministic, no nav stack):
+    participant afisha (competition + chosen sport) -> the sport picker;
+    viewer afisha -> the role question; mass/longevity -> their branch screens.
+    Returns None for the legacy global afisha (it keeps the old layout)."""
+    if state.scope == "c":
+        return "comp:role:p" if state.cat >= 0 else "comp"
+    if state.scope == "m":
+        return "mass"
+    if state.scope == "l":
+        return "mass:long"
+    return None
+
 
 def parse_filter_code(code: str) -> FilterState:
-    """Parse '<cat>:<per>:<age>' (offset optional) — silent defaults on garbage."""
+    """Parse '<cat>:<per>:<age>[:<off>[:<scope>]]' — silent defaults on garbage."""
     parts = (code or "").split(":")
     try:
         cat = int(parts[0]) if parts else -1
@@ -127,7 +175,8 @@ def parse_filter_code(code: str) -> FilterState:
         offset = max(0, int(parts[3])) if len(parts) > 3 else 0
     except ValueError:
         offset = 0
-    return FilterState(cat=cat, per=per, age=age, offset=offset)
+    scope = parts[4] if len(parts) > 4 and parts[4] in SCOPE_FILTERS and parts[4] else ""
+    return FilterState(cat=cat, per=per, age=age, offset=offset, scope=scope)
 
 
 def period_bounds(per: str, now: datetime | None = None) -> tuple[datetime, datetime | None]:
@@ -200,16 +249,17 @@ MAIN_MENU_TEXT = (
 )
 
 HELP_TEXT = (
-    "Я показываю афишу мероприятий Балашихи.\n\n"
-    "📅 «Афиша» — ближайшие события. Над списком есть фильтры:\n"
-    "🏷 вид спорта, 📆 период (сегодня/завтра/неделя/месяц), 🎂 возраст —\n"
+    "Я показываю спортивные и физкультурно-массовые мероприятия Балашихи.\n\n"
+    "🏆 «Соревнования» — турниры и старты: для участников и зрителей.\n"
+    "🤸 «Физкультура для всех» — ГТО, занятия в парках и на площадках, катки,\n"
+    "массовые мероприятия и активное долголетие.\n\n"
+    "В афише над списком есть фильтры: 🏷 вид спорта, 📆 период, 🎂 возраст —\n"
     "их можно комбинировать, ❌ сбрасывает все. Нажми на событие в списке,\n"
     "чтобы открыть карточку: там кнопка 🔔 «Отслеживать».\n\n"
     "🔔 «Отслеживаемое» — конкретные события, за которыми ты следишь:\n"
-    "пришлю напоминание за сутки и за 12 часов до начала, а если событие\n"
-    "отменят или изменят — сразу сообщу.\n\n"
-    "🏷 «Подписки» — целые виды спорта: когда в афише появляется новое\n"
-    "событие твоего вида, присылаю о нём сообщение.\n\n"
+    "пришлю напоминание перед началом, а если событие отменят или изменят —\n"
+    "сразу сообщу. У регулярных занятий «Отслеживать» присылает изменения\n"
+    "расписания, а напоминание ставится кнопкой 🔔 на конкретную дату.\n\n"
     "А ещё меня понимают слова: просто напиши текстом, какой спорт интересует\n"
     "(«хоккей», «скандинавская ходьба», даже с опечаткой) — покажу афишу по нему.\n\n"
     "Заметил ошибку в описании? Напиши сообщение вида:\n"
@@ -219,13 +269,144 @@ HELP_TEXT = (
 
 def main_menu() -> tuple[str, list[dict[str, Any]]]:
     return MAIN_MENU_TEXT, keyboard(
-        [cb("📅 Афиша", "ev:list:0"), cb("🔔 Отслеживаемое", "fav:list:0")],
-        [cb("🏷 Подписки", "sub:menu"), cb("❓ Помощь", "help")],
+        [cb("🏆 Соревнования", "comp"), cb("🤸 Физкультура для всех", "mass")],
+        [cb("🔔 Отслеживаемое", "fav:list:0"), cb("❓ Помощь", "help")],
     )
 
 
 def help_screen() -> tuple[str, list[dict[str, Any]]]:
     return HELP_TEXT, keyboard([cb("🏠 Меню", "menu")])
+
+
+def _system_row(back_payload: str | None) -> list[dict[str, Any]]:
+    """«◀️ Назад» to the fixed parent + «🏠 Меню». Back omitted only when the
+    parent IS the menu (the menu button already does that)."""
+    row: list[dict[str, Any]] = []
+    if back_payload and back_payload != "menu":
+        row.append(cb("◀️ Назад", back_payload))
+    row.append(cb("🏠 Меню", "menu"))
+    return row
+
+
+# ---------- navigation tree (Phase 5) ----------
+
+def competition_role_view() -> tuple[str, list[dict[str, Any]]]:
+    return (
+        "Отлично! Давай определимся что ты хочешь?",
+        keyboard(
+            [cb("🏅 Участник соревнований", "comp:role:p")],
+            [cb("📣 Зритель и группа поддержки", "comp:role:z")],
+            _system_row("menu"),
+        ),
+    )
+
+
+def mass_blocks_view() -> tuple[str, list[dict[str, Any]]]:
+    return (
+        "🤸 Физкультура для всех — выбери раздел:",
+        keyboard(
+            [cb("🎖 ГТО", "pg:gto:mass")],
+            [cb("📋 Системное расписание", "mass:sched")],
+            [cb("🎉 Массовые мероприятия", "mass:events")],
+            [cb("🌿 Активное долголетие", "mass:long")],
+            _system_row("menu"),
+        ),
+    )
+
+
+def mass_sched_view() -> tuple[str, list[dict[str, Any]]]:
+    return (
+        "📋 Системное расписание — что тебя интересует?",
+        keyboard(
+            [cb("🌳 Занятия в парках", "mass:sched:parks")],
+            [cb("🏟 Занятия на спортивных площадках", "mass:sched:grounds")],
+            [cb("⛸ КАТКИ", "mass:sched:ice")],
+            _system_row("mass"),
+        ),
+    )
+
+
+ICE_PAGE_SLUGS: tuple[tuple[str, str], ...] = (
+    ("ice-red-machine", "🥇 Красная машина ДВОР"),
+    ("ice-pestovo-booking", "⛸ Каток в Пестово"),
+    ("ice-arena", "🏟 Ледовая арена"),
+)
+
+
+def ice_view(titles: dict[str, str] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """The three ice-rink info pages. `titles` maps slug -> live page title
+    when the page exists in the DB; fallback labels are static."""
+    titles = titles or {}
+    rows = []
+    for slug, fallback in ICE_PAGE_SLUGS:
+        rows.append([cb(titles.get(slug) or fallback, f"pg:{slug}:ice")])
+    rows.append(_system_row("mass:sched"))
+    return "⛸ Катки Балашихи — выбери, что интересует:", keyboard(*rows)
+
+
+def nav_sport_picker_view(
+    categories: list[str], scope: str, *, back_payload: str, title: str,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Branch-entry sport picker (participant flow, longevity): a tap opens
+    the scoped afisha pre-filtered by that sport. Unlike the filter-bar picker
+    the back button goes to the fixed parent screen, not the list."""
+    rows: list[list[dict[str, Any]]] = []
+    for i, cat in enumerate(categories[:MAX_FILTER_CATEGORIES]):
+        rows.append([cb(cat, FilterState(cat=i, scope=scope).list_payload(0))])
+    rows.append(_system_row(back_payload))
+    if not categories:
+        return f"{title}\n\nПока ничего нет — загляни позже.", keyboard(*rows)
+    return title, keyboard(*rows)
+
+
+LOC_BLOCK_CODES = {"parks": "p", "grounds": "g"}
+LOC_BLOCK_NAMES = {"parks", "grounds"}
+
+
+def loc_payload(block: str, idx: int) -> str:
+    return f"mass:loc:{LOC_BLOCK_CODES[block]}:{idx}"
+
+
+def parse_loc_payload(arg: str) -> tuple[str, int] | None:
+    """'<blk-code>:<idx>' -> (block, idx); None on garbage."""
+    parts = (arg or "").split(":")
+    inv = {v: k for k, v in LOC_BLOCK_CODES.items()}
+    if len(parts) != 2 or parts[0] not in inv:
+        return None
+    try:
+        return inv[parts[0]], int(parts[1])
+    except ValueError:
+        return None
+
+
+def location_picker_view(locations: list[str], block: str) -> tuple[str, list[dict[str, Any]]]:
+    label = "парк" if block == "parks" else "площадку"
+    rows: list[list[dict[str, Any]]] = []
+    for i, loc in enumerate(locations[:MAX_FILTER_CATEGORIES]):
+        rows.append([cb(loc[:38], loc_payload(block, i))])
+    rows.append(_system_row("mass:sched"))
+    if not locations:
+        return "Пока нет занятий в этом разделе — загляни позже.", keyboard(*rows)
+    return f"Где тебе удобнее? Выбери {label}:", keyboard(*rows)
+
+
+def location_schedule_view(
+    events, location: str, block: str, idx: int, display_dates: dict | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Schedule of one park/ground: every visible event there, recurring ones
+    dated by the nearest upcoming session, numbered buttons open the card."""
+    display_dates = display_dates or {}
+    lines = [f"📍 {location}", ""]
+    rows: list[list[dict[str, Any]]] = []
+    back_tail = f"p:mass:loc:{LOC_BLOCK_CODES[block]}:{idx}"
+    if events:
+        lines += _event_lines(events, 1, display_dates)
+        lines.append("\nОткрыть карточку — кнопка с номером ниже 👇")
+        rows += _event_rows(events, 1, lambda ref: f"ev:view:{ref}:{back_tail}")
+    else:
+        lines.append("Ближайших занятий здесь нет.")
+    rows.append(_system_row(f"mass:sched:{block}"))
+    return "\n".join(lines), keyboard(*rows)
 
 
 BUTTON_TITLE_LEN = 30
@@ -251,14 +432,18 @@ def _weekday(dt: datetime | None) -> str:
     return f"{wd} {local.strftime('%d.%m')}"
 
 
-def _event_lines(events, start_index: int) -> list[str]:
+def _event_lines(events, start_index: int, display_dates: dict | None = None) -> list[str]:
+    """Mini-card text lines per event. display_dates[event.id] overrides the
+    shown date — used for recurring events, whose truth is the nearest
+    upcoming occurrence rather than Event.starts_at."""
     lines = []
     for i, ev in enumerate(events, start=start_index):
         if i > start_index:
             lines.append("")  # visual separator between events
         lines.append(f"{i}️⃣ {ev.title}")
-        when = _weekday(ev.starts_at)
-        t = fmt_dt(ev.starts_at, "%H:%M")
+        start = (display_dates or {}).get(ev.id, ev.starts_at)
+        when = _weekday(start)
+        t = fmt_dt(start, "%H:%M")
         lines.append(f"🕐 {when} в {t}")
         place = ev.location or ev.district
         if place:
@@ -307,15 +492,18 @@ def events_list_view(
     total: int | None = None,
     categories: list[str] | None = None,
     subscribed_categories: set[str] | None = None,
+    display_dates: dict | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Paginated list: optional filter bar + numbered lines + one button per
     event (opens the card) + nav row.
 
     Each event button's payload carries the "back" state so the card can
     return to this exact page/filter. `total` (matches overall, not just this
-    page) drives the 'стр. x/y' indicator.
+    page) drives the 'стр. x/y' indicator. For scoped afishas (filter_state
+    with a scope) a fixed-parent «◀️ Назад» + «🏠 Меню» system row is appended.
     """
     filter_rows = _filter_rows(filter_state, categories, subscribed_categories) if filter_state is not None else []
+    back_parent = scoped_back_payload(filter_state) if filter_state is not None else None
 
     if not events:
         text = (
@@ -324,18 +512,22 @@ def events_list_view(
             else "Ближайших мероприятий нет." if offset == 0 else "Больше мероприятий нет."
         )
         header = f"{title}\n{text}" if filter_state else text
-        return header, keyboard(*filter_rows, [cb("🏠 Меню", "menu")])
+        rows = list(filter_rows)
+        rows.append(_system_row(back_parent) if back_parent else [cb("🏠 Меню", "menu")])
+        return header, keyboard(*rows)
 
     # back-code appended to ev:view payloads → the card's "Назад" returns here
     if filter_state is not None:
         back_code = f"{filter_state.cat}:{filter_state.per}:{filter_state.age}:{offset}"
+        if filter_state.scope:
+            back_code += f":{filter_state.scope}"
     elif nav_prefix == "fav:list":
         back_code = f"fav:{offset}"
     else:
         back_code = str(offset)
 
     lines = [title]
-    lines += _event_lines(events, offset + 1)
+    lines += _event_lines(events, offset + 1, display_dates)
     lines.append("\nОткрыть карточку — кнопка с номером ниже 👇")
     if offset == 0:
         lines.append("Или напиши текстом, какой спорт интересует ✍️")
@@ -351,7 +543,8 @@ def events_list_view(
         fwd_payload = f"{nav_prefix}:{offset + page_size}"
     if offset > 0:
         nav.append(cb("◀️", back_payload))
-    nav.append(cb("🏠", "menu"))
+    if not back_parent:
+        nav.append(cb("🏠", "menu"))
     if total is None:
         total = offset + len(events) + (page_size if has_more else 0)
     pages = max(1, (total + page_size - 1) // page_size)
@@ -359,7 +552,10 @@ def events_list_view(
         nav.append(cb(f"{offset // page_size + 1}/{pages}", "noop"))
     if has_more:
         nav.append(cb("▶️", fwd_payload))
-    rows.append(nav)
+    if nav:
+        rows.append(nav)
+    if back_parent:
+        rows.append(_system_row(back_parent))
     return "\n".join(lines), keyboard(*rows)
 
 
@@ -410,9 +606,13 @@ def favorites_list_view(events, offset: int, has_more: bool, *, total: int | Non
 
 
 def _back_payload(back: str | None) -> str:
-    """Map a view/fav/rem tail to the list payload it should return to."""
+    """Map a view/fav/rem tail to the list payload it should return to.
+    'p:<payload>' is a literal screen payload (navigation-tree screens whose
+    parent is fixed, e.g. a park schedule)."""
     if not back:
         return "ev:list:0"
+    if back.startswith("p:"):
+        return back[2:]
     if back.startswith("fav:"):
         off = back[4:] if back[4:].isdigit() else "0"
         return f"fav:list:{off}"
@@ -426,12 +626,54 @@ def _state_payload(action: str, ref: str, back: str | None) -> str:
     return f"{action}:{ref}:{back}" if back else f"{action}:{ref}"
 
 
-def event_card(ev, back: str | None = None, *, is_favorite: bool = False, is_reminding: bool = False) -> tuple[str, list[dict[str, Any]]]:
+OCCURRENCE_SCHEDULE_ROWS = 5
+
+STATUS_LINES = {
+    "registration": "🟢 Регистрация открыта",
+    "ongoing": "▶️ Идёт",
+}
+
+
+def _occ_line(occ) -> str:
+    """One schedule line: date/time + per-date status mark."""
+    start = occ.starts_at
+    label = f"{_weekday(start)} {fmt_dt(start, '%H:%M')}"
+    status = getattr(occ.status, "value", occ.status)
+    if status == "cancelled":
+        note = f" — {occ.note}" if occ.note else ""
+        return f"❌ {label} — отменено{note}"
+    if status == "moved" and occ.moved_from is not None:
+        note = f" — {occ.note}" if occ.note else ""
+        return f"🔁 {label} — перенесено с {fmt_dt(occ.moved_from, '%d.%m %H:%M')}{note}"
+    return f"🕐 {label}"
+
+
+def event_card(
+    ev, back: str | None = None, *, is_favorite: bool = False, is_reminding: bool = False,
+    occurrences: list | None = None, occ_reminded: set | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Event card. For recurring events `occurrences` (nearest upcoming rows)
+    adds a «Расписание» block with per-date status marks and 🔔 reminder
+    buttons on scheduled dates; `occ_reminded` holds occurrence ids the user
+    already tracks (rendered as 🔕 toggles)."""
     ref = services.event_ref(ev)
     lines = [f"🎫 {ev.title}", ""]
 
-    when = fmt_dt(ev.starts_at, "%d.%m.%Y %H:%M")
-    if ev.ends_at:
+    status_value = getattr(ev.status, "value", ev.status)
+    if status_value in STATUS_LINES:
+        lines.append(STATUS_LINES[status_value])
+    if ev.format:
+        lines.append(f"👥 Формат: {ev.format}")
+
+    display_start = ev.starts_at
+    if occurrences:
+        live = [o for o in occurrences
+                if getattr(o.status, "value", o.status) != "cancelled"]
+        if live:
+            display_start = live[0].starts_at
+
+    when = fmt_dt(display_start, "%d.%m.%Y %H:%M")
+    if ev.ends_at and not occurrences:
         when += f" — {fmt_dt(ev.ends_at)}"
     lines.append(f"🕐 {when}")
 
@@ -471,10 +713,32 @@ def event_card(ev, back: str | None = None, *, is_favorite: bool = False, is_rem
         if is_favorite else
         cb("🔔 Отслеживать", _state_payload("ev:fav", ref, back))
     )
-    return "\n".join(lines), keyboard(
-        [track_btn],
-        [cb("◀️ К списку", _back_payload(back)), cb("🏠 Меню", "menu")],
-    )
+    rows: list[list[dict[str, Any]]] = [[track_btn]]
+
+    if occurrences:
+        occ_reminded = occ_reminded or set()
+        lines += ["", "📋 Расписание (ближайшие даты):"]
+        for occ in occurrences[:OCCURRENCE_SCHEDULE_ROWS]:
+            lines.append(_occ_line(occ))
+        rem_row = []
+        for occ in occurrences[:OCCURRENCE_SCHEDULE_ROWS]:
+            status = getattr(occ.status, "value", occ.status)
+            if status == "cancelled":
+                continue
+            day = fmt_dt(occ.starts_at, "%d.%m")
+            active = occ.id in occ_reminded
+            payload = f"occrem:{occ.id.hex}"
+            if back:
+                payload += f":{back}"
+            rem_row.append(cb(("🔕 " if active else "🔔 ") + day, payload))
+            if len(rem_row) == 5:
+                break
+        if rem_row:
+            rows.append(rem_row)
+        lines.append("\n🔔 — напомнить про конкретную дату")
+
+    rows.append([cb("◀️ К списку", _back_payload(back)), cb("🏠 Меню", "menu")])
+    return "\n".join(lines), keyboard(*rows)
 
 
 def subscriptions_menu(categories: list[str], my_subs) -> tuple[str, list[dict[str, Any]]]:
@@ -521,11 +785,18 @@ def my_subscriptions_view(my_subs) -> tuple[str, list[dict[str, Any]]]:
 TRACKABLE_PAGE_SLUGS = ("ice-red-machine",)
 
 
-def info_page_view(page, *, subscribed: bool = False) -> tuple[str, list[dict[str, Any]]]:
+INFO_PAGE_BACK_TARGETS = {
+    "mass": "mass",
+    "ice": "mass:sched:ice",
+}
+
+
+def info_page_view(page, *, subscribed: bool = False, back: str | None = None) -> tuple[str, list[dict[str, Any]]]:
     """Content page screen: title, body trimmed to TEXT_LIMIT, links as text
     lines (MAX has no link buttons in this codebase), plus the tracking
-    toggle on the red-machine page only. «Назад» goes to the main menu until
-    Phase 5 wires the real navigation tree."""
+    toggle on the red-machine page only. «Назад» goes to the fixed parent of
+    the entry point (`back` code: mass / ice), defaulting to the menu for
+    legacy links."""
     lines = [page.title, ""]
     for link in services.parse_page_links(page):
         lines.append(f"🔗 {link.get('label') or 'Ссылка'}: {link['url']}")
@@ -542,7 +813,7 @@ def info_page_view(page, *, subscribed: bool = False) -> tuple[str, list[dict[st
     if page.slug in TRACKABLE_PAGE_SLUGS:
         label = "🔕 Не отслеживать" if subscribed else "🔔 Отслеживать"
         rows.append([cb(label, f"pg:sub:{page.slug}")])
-    rows.append([cb("◀️ Назад", "menu"), cb("🏠 Меню", "menu")])
+    rows.append(_system_row(INFO_PAGE_BACK_TARGETS.get(back or "", "menu")))
     text = "\n".join(lines)
     if len(text) > TEXT_LIMIT:
         text = text[:TEXT_LIMIT - 1].rstrip() + "…"
