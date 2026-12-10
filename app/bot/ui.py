@@ -673,6 +673,12 @@ OCCURRENCE_SCHEDULE_ROWS = 5
 STATUS_LINES = {
     "registration": "🟢 Регистрация открыта",
     "ongoing": "▶️ Идёт",
+    # Terminal states: the TZ requires the OLD анонс to stay readable with a
+    # marker (not vanish) when the event is cancelled or wrapped up — direct
+    # links and the «Отслеживаемое» list keep opening the card.
+    "cancelled": "❌ Событие отменено",
+    "results": "🏁 Событие завершено — итоги",
+    "archive": "🗂 Событие завершено (архив)",
 }
 
 
@@ -854,7 +860,10 @@ def info_page_view(page, *, subscribed: bool = False, back: str | None = None) -
     rows: list[list[dict[str, Any]]] = []
     if page.slug in TRACKABLE_PAGE_SLUGS:
         label = "🔕 Не отслеживать" if subscribed else "🔔 Отслеживать"
-        rows.append([cb(label, f"pg:sub:{page.slug}")])
+        sub_payload = f"pg:sub:{page.slug}"
+        if back:
+            sub_payload += f":{back}"
+        rows.append([cb(label, sub_payload)])
     rows.append(_system_row(INFO_PAGE_BACK_TARGETS.get(back or "", "menu")))
     text = "\n".join(lines)
     if len(text) > TEXT_LIMIT:

@@ -584,7 +584,11 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         return "Категория не найдена.", None, None
 
     if action == "pg:sub":
-        slug = (arg or "").strip()
+        # pg:sub:<slug>[:<back>] — the back code rides along so the re-rendered
+        # page keeps its «Назад» target (ice/mass), not just the menu.
+        parts = (arg or "").split(":")
+        slug = parts[0].strip()
+        back = parts[1].strip() if len(parts) > 1 else ""
         page = await services.get_page_by_slug(session, slug)
         if page is None or slug not in ui.TRACKABLE_PAGE_SLUGS:
             return "Страница не найдена.", None, None
@@ -593,7 +597,7 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             "Отслеживаю обновления 🔔 Пришлю сообщение, когда организаторы выложат новые ссылки."
             if subscribed else "Больше не отслеживается 🔕"
         )
-        text, att = ui.info_page_view(page, subscribed=subscribed)
+        text, att = ui.info_page_view(page, subscribed=subscribed, back=back or None)
         return note, text, att
 
     if action.startswith("pg:") or action == "pg":
