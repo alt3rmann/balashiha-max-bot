@@ -15,13 +15,17 @@ class FakeClient:
         self.token = "fake"
         self.sent = []
         self.answered = []
+        self.screens = []
 
     async def send_message(self, user_id=None, chat_id=None, text="", **extra):
         self.sent.append({"user_id": user_id, "text": text, **extra})
+        self.screens.append({"text": text, "attachments": extra.get("attachments")})
         return {"ok": True}
 
     async def answer_callback(self, callback_id, text=None, message=None):
         self.answered.append({"callback_id": callback_id, "notification": text, "message": message})
+        if message is not None:
+            self.screens.append({"text": message.get("text"), "attachments": message.get("attachments")})
         return {"ok": True}
 
 
@@ -80,7 +84,7 @@ def test_main_menu_four_buttons():
 async def test_comp_role_screen(session):
     client = FakeClient()
     await handler.handle_update(session, _cb_update("comp"), client)
-    msg = client.answered[0]["message"]
+    msg = client.screens[-1]
     assert "Отлично! Давай определимся что ты хочешь?" in msg["text"]
     rows = msg["attachments"][0]["payload"]["buttons"]
     payloads = _payloads(msg["attachments"])
@@ -94,7 +98,7 @@ async def test_comp_role_screen(session):
 async def test_mass_blocks_screen(session):
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass"), client)
-    msg = client.answered[0]["message"]
+    msg = client.screens[-1]
     payloads = _payloads(msg["attachments"])
     texts = [b["text"] for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     assert any("ГТО" in t for t in texts)
@@ -110,7 +114,7 @@ async def test_mass_blocks_screen(session):
 async def test_mass_sched_screen_back(session):
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass:sched"), client)
-    msg = client.answered[0]["message"]
+    msg = client.screens[-1]
     payloads = _payloads(msg["attachments"])
     assert "mass:sched:parks" in payloads
     assert "mass:sched:grounds" in payloads
@@ -127,26 +131,26 @@ async def test_back_targets_on_each_level(session):
     client = FakeClient()
     # participant picker -> back comp
     await handler.handle_update(session, _cb_update("comp:role:p"), client)
-    rows = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"]
+    rows = client.screens[-1]["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "comp"
     assert any(b["payload"] == "menu" for b in rows[-1])
 
     # ice screen -> back mass:sched
     await handler.handle_update(session, _cb_update("mass:sched:ice"), client)
-    rows = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"]
+    rows = client.screens[-1]["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "mass:sched"
 
     # parks picker -> back mass:sched
     await handler.handle_update(session, _cb_update("mass:sched:parks"), client)
-    rows = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"]
+    rows = client.screens[-1]["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "mass:sched"
 
     # longevity picker -> back mass
     await handler.handle_update(session, _cb_update("mass:long"), client)
-    rows = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"]
+    rows = client.screens[-1]["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "mass"
 
@@ -159,7 +163,7 @@ async def test_participant_picker_lists_only_competition_sports(session):
     await session.commit()
     client = FakeClient()
     await handler.handle_update(session, _cb_update("comp:role:p"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     texts = [b["text"] for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     assert any("самбо" in t for t in texts)
     assert not any("зарядка" in t for t in texts)
@@ -172,7 +176,7 @@ async def test_participant_afisha_shows_only_competition(session):
     client = FakeClient()
     # viewer flow: afisha of ALL competitions
     await handler.handle_update(session, _cb_update("comp:role:z"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     assert "Турнир по самбо" in msg["text"]
     assert "Народный забег" not in msg["text"]
 
@@ -183,12 +187,12 @@ async def test_participant_sport_tap_opens_scoped_afisha(session):
     await session.commit()
     client = FakeClient()
     await handler.handle_update(session, _cb_update("comp:role:p"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     buttons = [b for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     sambo_btn = next(b for b in buttons if "самбо" in b["text"])
     assert sambo_btn["payload"].startswith("ev:fl:")
     await handler.handle_update(session, _cb_update(sambo_btn["payload"]), client)
-    afisha = client.answered[-1]["message"]
+    afisha = client.screens[-1]
     assert "Турнир по самбо" in afisha["text"]
     assert "Турнир по хоккею" not in afisha["text"]
     # back from participant afisha = participant picker
@@ -202,7 +206,7 @@ async def test_viewer_afisha_back_to_comp(session):
     await session.commit()
     client = FakeClient()
     await handler.handle_update(session, _cb_update("comp:role:z"), client)
-    rows = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"]
+    rows = client.screens[-1]["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "comp"
 
@@ -216,7 +220,7 @@ async def test_mass_afisha_only_mass_events(session):
     await session.commit()
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass:events"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     assert "Народный забег" in msg["text"]
     assert "Турнир по самбо" not in msg["text"]
     assert "Зарядка в парке" not in msg["text"]
@@ -227,7 +231,7 @@ async def test_mass_afisha_only_mass_events(session):
 async def test_mass_afisha_back_to_mass(session):
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass:events"), client)
-    rows = client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"]
+    rows = client.screens[-1]["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "mass"
 
@@ -247,7 +251,7 @@ async def test_park_picker_lists_locations_then_schedule(session):
     await session.commit()
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass:sched:parks"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     texts = [b["text"] for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     assert any("Парк Победы" in t for t in texts)
     assert any("Сквер у фонтана" in t for t in texts)
@@ -257,7 +261,7 @@ async def test_park_picker_lists_locations_then_schedule(session):
     buttons = [b for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     park_btn = next(b for b in buttons if "Парк Победы" in b["text"])
     await handler.handle_update(session, _cb_update(park_btn["payload"]), client)
-    sched = client.answered[-1]["message"]
+    sched = client.screens[-1]
     assert "Парк Победы" in sched["text"]
     assert "Зарядка" in sched["text"]
     assert "Волейбол" in sched["text"]
@@ -276,7 +280,7 @@ async def test_grounds_picker_uses_grounds_block(session):
     await session.commit()
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass:sched:grounds"), client)
-    texts = [b["text"] for row in client.answered[-1]["message"]["attachments"][0]["payload"]["buttons"] for b in row]
+    texts = [b["text"] for row in client.screens[-1]["attachments"][0]["payload"]["buttons"] for b in row]
     assert any("Площадка 5" in t for t in texts)
     assert not any("Парк Победы" in t for t in texts)
 
@@ -288,7 +292,7 @@ async def test_ice_screen_three_pages(session):
     await seed_info_pages(session)
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass:sched:ice"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     payloads = _payloads(msg["attachments"])
     assert any(p.startswith("pg:ice-red-machine") for p in payloads)
     assert any(p.startswith("pg:ice-pestovo-booking") for p in payloads)
@@ -300,7 +304,7 @@ async def test_info_page_back_to_parent(session):
     await seed_info_pages(session)
     client = FakeClient()
     await handler.handle_update(session, _cb_update("pg:ice-arena:ice"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     rows = msg["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "mass:sched:ice"
@@ -311,7 +315,7 @@ async def test_gto_page_back_to_mass(session):
     await seed_info_pages(session)
     client = FakeClient()
     await handler.handle_update(session, _cb_update("pg:gto:mass"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     rows = msg["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
     assert back and back[0]["payload"] == "mass"
@@ -329,14 +333,14 @@ async def test_longevity_flow(session):
     await generate_occurrences(session, ev)
     client = FakeClient()
     await handler.handle_update(session, _cb_update("mass:long"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     texts = [b["text"] for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     assert any("скандинавская ходьба" in t for t in texts)
     assert not any("зарядка" in t.lower() for t in texts)
     buttons = [b for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     sport_btn = next(b for b in buttons if "скандинавская" in b["text"])
     await handler.handle_update(session, _cb_update(sport_btn["payload"]), client)
-    afisha = client.answered[-1]["message"]
+    afisha = client.screens[-1]
     assert "Скандинавская ходьба 55+" in afisha["text"]
     rows = afisha["attachments"][0]["payload"]["buttons"]
     back = [b for b in rows[-1] if b["text"].startswith("◀️")]
@@ -362,7 +366,7 @@ async def test_recurring_card_shows_schedule(session):
     from app.services import event_ref
     client = FakeClient()
     await handler.handle_update(session, _cb_update(f"ev:view:{event_ref(ev)}"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     assert "Расписание" in msg["text"]
     # occurrences rendered as lines with dates
     assert msg["text"].count("🕐") >= 1
@@ -384,7 +388,7 @@ async def test_recurring_card_cancelled_occurrence_marked(session):
     from app.services import event_ref
     client = FakeClient()
     await handler.handle_update(session, _cb_update(f"ev:view:{event_ref(ev)}"), client)
-    text = client.answered[-1]["message"]["text"]
+    text = client.screens[-1]["text"]
     assert "❌" in text
 
 
@@ -398,7 +402,7 @@ async def test_card_status_and_format_lines(session):
     from app.services import event_ref
     client = FakeClient()
     await handler.handle_update(session, _cb_update(f"ev:view:{event_ref(ev)}"), client)
-    text = client.answered[-1]["message"]["text"]
+    text = client.screens[-1]["text"]
     assert "🟢 Регистрация открыта" in text
     assert "командный" in text
 
@@ -445,13 +449,13 @@ async def test_occrem_payload_in_card_roundtrip(session):
     from app.services import event_ref
     client = FakeClient()
     await handler.handle_update(session, _cb_update(f"ev:view:{event_ref(ev)}"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     payloads = _payloads(msg["attachments"])
     occrem = next(p for p in payloads if p.startswith("occrem:"))
     # pressing it re-renders the card
     await handler.handle_update(session, _cb_update(occrem), client)
-    assert client.answered[-1]["message"] is not None
-    assert ev.title in client.answered[-1]["message"]["text"]
+    assert client.screens[-1] is not None
+    assert ev.title in client.screens[-1]["text"]
 
 
 # ---------- recurring afisha display ----------
@@ -465,7 +469,7 @@ async def test_afisha_recurring_shows_next_occurrence_date(session):
     await handler.handle_update(session, _cb_update("mass:events"), client)  # wrong scope; use parks schedule instead
     # use global list to check display date
     await handler.handle_update(session, _cb_update("ev:list:0"), client)
-    msg = client.answered[-1]["message"]
+    msg = client.screens[-1]
     assert ev.title in msg["text"]
     # line shows the occurrence weekday/date
     occ_local = occ.starts_at.astimezone(ui.MSK) if occ.starts_at.tzinfo else occ.starts_at.replace(tzinfo=timezone.utc).astimezone(ui.MSK)

@@ -166,13 +166,17 @@ class _FakeClient:
     def __init__(self):
         self.sent = []
         self.answered = []
+        self.screens = []
 
     async def send_message(self, user_id, text, attachments=None):
         self.sent.append((user_id, text, attachments))
+        self.screens.append({"text": text, "attachments": attachments})
         return {}
 
     async def answer_callback(self, callback_id, text=None, message=None):
         self.answered.append((callback_id, text, message))
+        if message is not None:
+            self.screens.append({"text": message.get("text"), "attachments": message.get("attachments")})
         return {}
 
 
@@ -183,7 +187,7 @@ async def test_handler_pg_view_renders_page(session):
     client = _FakeClient()
     await handle_update(session, _callback_update("pg:gto"), client)
     assert client.answered
-    _, _, message = client.answered[-1]
+    message = client.screens[-1]  # pg navigation is append: screen arrives as a new message
     assert message and "ГТО" in message["text"]
 
 

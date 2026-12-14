@@ -23,13 +23,17 @@ class FakeClient:
         self.token = "fake"
         self.sent = []
         self.answered = []
+        self.screens = []
 
     async def send_message(self, user_id=None, chat_id=None, text="", **extra):
         self.sent.append({"user_id": user_id, "text": text, **extra})
+        self.screens.append({"text": text, "attachments": extra.get("attachments")})
         return {"ok": True}
 
     async def answer_callback(self, callback_id, text=None, message=None):
         self.answered.append({"callback_id": callback_id, "notification": text, "message": message})
+        if message is not None:
+            self.screens.append({"text": message.get("text"), "attachments": message.get("attachments")})
         return {"ok": True}
 
 
@@ -212,10 +216,15 @@ async def test_pg_sub_toggle_keeps_back_button(session):
 
     class FC:
         token = "fake"
-        def __init__(self): self.answered = []
-        async def send_message(self, user_id=None, text="", **kw): return {"ok": True}
+        def __init__(self): self.answered = []; self.screens = []
+        async def send_message(self, user_id=None, text="", **kw):
+            self.screens.append({"text": text, "attachments": kw.get("attachments")})
+            return {"ok": True}
         async def answer_callback(self, callback_id, text=None, message=None):
-            self.answered.append((text, message)); return {"ok": True}
+            self.answered.append((text, message))
+            if message is not None:
+                self.screens.append({"text": message.get("text"), "attachments": message.get("attachments")})
+            return {"ok": True}
 
     # enter the page from the ice screen so back=ice
     upd = {"update_type": "message_callback",
@@ -224,7 +233,7 @@ async def test_pg_sub_toggle_keeps_back_button(session):
            "message": {"body": {"text": "old"}}}
     c = FC()
     await handler.handle_update(session, upd, c)
-    msg = c.answered[-1][1]
+    msg = c.screens[-1]  # pg navigation is append: the page arrives as a new message
     sub_payloads = [b["payload"] for row in msg["attachments"][0]["payload"]["buttons"] for b in row]
     sub_pl = [p for p in sub_payloads if p.startswith("pg:sub")]
     assert sub_pl, "no subscribe button on red machine page"

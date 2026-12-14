@@ -331,53 +331,76 @@ async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, 
     return "Не понял команду. Кнопка «❓ Помощь» в меню подскажет, что я умею.", ui.main_menu()[1]
 
 
-async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user) -> tuple[str | None, str | None, list | None]:
+# Reply modes: 'edit' replaces the tapped message in place (legacy default),
+# 'append' leaves it untouched and posts the screen as a NEW message at the
+# bottom of the chat. Section navigation (menu/comp/mass/pg/sub/ev:view, both
+# forward and «Назад» — back is also a tree transition) uses append so the
+# user never gets stuck inside a stale menu message high up in the history.
+# Feeds (ev:list/ev:fl + pagination, filter pickers) and state toggles stay
+# edit-in-place. fav:list is ALWAYS edit even though it is a menu entry:
+# its payload cannot distinguish first entry from pagination, and append-mode
+# paging would spam the chat — accepted trade-off, do not "fix" without
+# changing the payload grammar first.
+def _edit(note: str | None, text: str | None = None, att: list | None = None):
+    return (note, text, att, "edit")
+
+
+def _append(note: str | None, text: str | None = None, att: list | None = None):
+    return (note, text, att, "append")
+
+
+def _note(note: str | None):
+    return (note, None, None, "edit")
+
+
+async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user) -> tuple[str | None, str | None, list | None, str]:
     """Resolve a callback payload.
 
-    Returns (notification, message_or_None, attachments_or_None). `message` set
-    means the tapped message is edited in place; notification-only actions
-    leave it None.
+    Returns (notification, message_or_None, attachments_or_None, mode).
+    mode='edit': the tapped message is edited in place when message is set.
+    mode='append': the screen is sent as a new message; the tapped message
+    keeps its content. notification-only actions leave message None.
     """
     action, arg = ui.parse_payload(callback.get("payload"))
 
     if action == "menu":
         text, att = ui.main_menu()
-        return None, text, att
+        return _append(None, text, att)
     if action == "help":
         text, att = ui.help_screen()
-        return None, text, att
+        return _append(None, text, att)
 
     # ---------- service scenarios (Phase 6) ----------
     if action == "ask":
         await services.set_user_state(session, user, "awaiting_question")
         text, att = ui.question_prompt()
-        return None, text, att
+        return _edit(None, text, att)
     if action == "fb:skip":
         # «пропустить» on the optional-comment prompt: just drop the state
         await services.clear_user_state(session, user)
-        return "Спасибо за оценку! 🙌", "Понял, без комментария.", None
+        return _edit("Спасибо за оценку! 🙌", "Понял, без комментария.", None)
     if action.startswith("fb:"):
         # fb:<ref>:up|down — post-event rating from the «Как прошло?» message
         # (parse_payload folds the first two segments into the action)
         ref = action[3:]
         rating = (arg or "").strip()
         if rating not in ("up", "down"):
-            return "Кнопка устарела — открой меню заново.", None, None
+            return _note("Кнопка устарела — открой меню заново.")
         event = await services.get_event_by_user_ref(session, ref)
         if event is None:
-            return "Событие не найдено.", None, None
+            return _note("Событие не найдено.")
         fb = await services.save_rating(session, user, event.id, rating)
         if fb is None:
-            return "Не понял оценку.", None, None
+            return _note("Не понял оценку.")
         await services.set_user_state(session, user, "awaiting_feedback_comment", payload=str(fb.id))
         text, att = ui.feedback_comment_prompt()
         note = "👍 Записал!" if rating == "up" else "👎 Записал."
-        return note, text, att
+        return _edit(note, text, att)
 
     # ---------- navigation tree (Phase 5) ----------
     if action == "comp":
         text, att = ui.competition_role_view()
-        return None, text, att
+        return _append(None, text, att)
     if action == "comp:role":
         role = (arg or "").strip()
         if role == "p":
@@ -386,25 +409,25 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             text, att = ui.nav_sport_picker_view(
                 categories, "c", back_payload="comp",
                 title="🏅 Выбери вид спорта — покажу соревнования по нему:")
-            return None, text, att
+            return _append(None, text, att)
         if role == "z":
             state = ui.FilterState(scope="c")
             text, att = await _events_screen(session, state, user=user)
-            return None, text, att
+            return _append(None, text, att)
     if action == "mass":
         if arg is None:
             text, att = ui.mass_blocks_view()
-            return None, text, att
+            return _append(None, text, att)
         # mass:<something> fell through to the branches below
     if action == "mass:sched":
         if arg is None:
             text, att = ui.mass_sched_view()
-            return None, text, att
+            return _append(None, text, att)
         sub = arg.strip()
         if sub in ("parks", "grounds"):
             locations = await services.list_block_locations(session, sub)
             text, att = ui.location_picker_view(locations, sub)
-            return None, text, att
+            return _append(None, text, att)
         if sub == "ice":
             titles = {}
             for slug, _fallback in ui.ICE_PAGE_SLUGS:
@@ -412,7 +435,7 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
                 if page is not None:
                     titles[slug] = page.title
             text, att = ui.ice_view(titles)
-            return None, text, att
+            return _append(None, text, att)
     if action == "mass:loc":
         parsed = ui.parse_loc_payload(arg or "")
         if parsed is not None:
@@ -424,26 +447,26 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
                 from ..services.recurrence import display_dates_for
                 display_dates = await display_dates_for(session, events)
                 text, att = ui.location_schedule_view(events, location, block, idx, display_dates)
-                return None, text, att
-        return "Место не найдено — возможно, расписание изменилось.", None, None
+                return _append(None, text, att)
+        return _note("Место не найдено — возможно, расписание изменилось.")
     if action == "mass:events":
         state = ui.FilterState(per="m", scope="m")
         text, att = await _events_screen(session, state, user=user)
-        return None, text, att
+        return _append(None, text, att)
     if action == "mass:long":
         categories = await services.list_categories(
             session, limit=ui.MAX_FILTER_CATEGORIES, event_type="mass", block="longevity")
         text, att = ui.nav_sport_picker_view(
             categories, "l", back_payload="mass",
             title="🌿 Активное долголетие — выбери вид активности:")
-        return None, text, att
+        return _append(None, text, att)
     if action == "mass:gto":
         page = await services.get_page_by_slug(session, "gto")
         if page is None:
-            return "Страница не найдена — возможно, её сняли с публикации.", None, None
+            return _note("Страница не найдена — возможно, её сняли с публикации.")
         subscribed = await services.is_page_subscribed(session, user, "gto")
         text, att = ui.info_page_view(page, subscribed=subscribed, back="mass")
-        return None, text, att
+        return _append(None, text, att)
 
     if action.startswith("occrem"):
         # occrem:<occ-hex>[:<back>] — per-date reminder toggle
@@ -451,9 +474,9 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         from ..services.recurrence import get_occurrence_by_hex, is_recurring, upcoming_occurrences
         occ = await get_occurrence_by_hex(session, occ_hex)
         if occ is None:
-            return "Дата не найдена — расписание могло измениться.", None, None
+            return _note("Дата не найдена — расписание могло измениться.")
         if getattr(occ.status, "value", occ.status) == "cancelled":
-            return "Эта дата отменена — напоминание не ставится.", None, None
+            return _note("Эта дата отменена — напоминание не ставится.")
         reminding = await services.toggle_occurrence_reminder(session, user, occ)
         day = ui.fmt_dt(occ.starts_at, "%d.%m")
         note = (
@@ -462,13 +485,13 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         )
         event = await services.get_event(session, occ.event_id)
         if event is None:
-            return note, None, None
+            return _note(note)
         is_fav = await services.is_tracked(session, user, event.id)
         occurrences = await upcoming_occurrences(session, event, limit=ui.OCCURRENCE_SCHEDULE_ROWS)
         occ_reminded = await services.list_occ_reminded(session, user, event.id)
         text, att = ui.event_card(
             event, arg, is_favorite=is_fav, occurrences=occurrences, occ_reminded=occ_reminded)
-        return note, text, att
+        return _edit(note, text, att)
 
     if action == "ev:list":
         try:
@@ -477,44 +500,54 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             offset = 0
         state = ui.DEFAULT_FILTER if offset == 0 else ui.FilterState(offset=offset)
         text, att = await _events_screen(session, state, user=user)
-        return None, text, att
+        return _edit(None, text, att)
     if action == "ev:fl":
         state = ui.parse_filter_code(arg or "")
         text, att = await _events_screen(session, state, user=user)
-        return None, text, att
+        return _edit(None, text, att)
     if action == "ev:fcat":
         state = ui.parse_filter_code(arg or "")
         text, att = await _category_picker(session, state)
-        return None, text, att
+        return _edit(None, text, att)
     if action == "ev:fper":
         state = ui.parse_filter_code(arg or "")
         text, att = ui.period_picker_view(state)
-        return None, text, att
+        return _edit(None, text, att)
     if action == "ev:fage":
         state = ui.parse_filter_code(arg or "")
         text, att = ui.age_picker_view(state)
-        return None, text, att
+        return _edit(None, text, att)
     if action == "fav:list":
+        # Always edit-in-place: the payload cannot tell first entry from
+        # pagination, and append-mode paging would flood the chat. Entering
+        # «Отслеживаемые» from the menu therefore also edits — documented
+        # exception to the append-navigation rule.
         try:
             offset = int(arg or 0)
         except ValueError:
             offset = 0
         text, att = await _favorites_screen(session, user, max(0, offset))
-        return None, text, att
+        return _edit(None, text, att)
     if action == "ev:view":
-        return await _event_card_reply(session, user, arg)
+        note, text, att = await _event_card_reply(session, user, arg)
+        if text is None:
+            return _edit(note, text, att)
+        return _append(note, text, att)
     if action == "ev:fav":
-        return await _do_favorite(session, user, arg or "")
+        note, text, att = await _do_favorite(session, user, arg or "")
+        return _edit(note, text, att)
     if action == "ev:unfav":
-        return await _do_unfavorite(session, user, arg or "")
+        note, text, att = await _do_unfavorite(session, user, arg or "")
+        return _edit(note, text, att)
     if action == "ev:rem":
-        return await _do_favorite(session, user, arg or "")
+        note, text, att = await _do_favorite(session, user, arg or "")
+        return _edit(note, text, att)
     if action == "ev:sub":
         parts = (arg or "").split(":", 1)
         try:
             idx = int(parts[0])
         except ValueError:
-            return "Вид спорта не найден.", None, None
+            return _note("Вид спорта не найден.")
         # the index is into the SAME scoped list the afisha rendered, so
         # resolve scope from the carried filter state before loading categories
         state = ui.parse_filter_code(parts[1]) if len(parts) > 1 else ui.FilterState(cat=idx)
@@ -522,7 +555,7 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         categories = await services.list_categories(
             session, limit=ui.MAX_FILTER_CATEGORIES, event_type=event_type, block=block)
         if not (0 <= idx < len(categories)):
-            return "Вид спорта не найден.", None, None
+            return _note("Вид спорта не найден.")
         category = categories[idx]
         existing = {s.category for s in await services.list_subscriptions(session, user)}
         if category in existing:
@@ -535,16 +568,16 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         if state.cat < 0:
             state = ui.FilterState(cat=idx, scope=state.scope)
         text, att = await _events_screen(session, state, user=user)
-        return note, text, att
+        return _edit(note, text, att)
     if action == "noop":
-        return None, None, None
+        return _edit(None, None, None)
     if action == "sub:menu":
         text, att = await _subs_screen(session, user)
-        return None, text, att
+        return _append(None, text, att)
     if action == "sub:list":
         subs = await services.list_subscriptions(session, user)
         text, att = ui.my_subscriptions_view(subs)
-        return None, text, att
+        return _append(None, text, att)
     if action == "sub:unsub":
         try:
             idx = int(arg or 0)
@@ -558,11 +591,11 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         else:
             note = "Подписка не найдена."
         text, att = await _subs_screen(session, user)
-        return note, text, att
+        return _edit(note, text, att)
     if action == "sub:all":
         await services.add_subscription(session, user, None)
         text, att = await _subs_screen(session, user)
-        return "Подписан на все новые события 🔔", text, att
+        return _edit("Подписан на все новые события 🔔", text, att)
     if action == "sub:cat":
         try:
             idx = int(arg or 0)
@@ -573,15 +606,15 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             cat = categories[idx]
             await services.add_subscription(session, user, cat)
             text, att = await _subs_screen(session, user)
-            return f"Подписан на «{cat}» 🔔", text, att
-        return "Категория не найдена.", None, None
+            return _edit(f"Подписан на «{cat}» 🔔", text, att)
+        return _note("Категория не найдена.")
 
     if action == "sub:any":
         cat = (arg or "").strip()
         if cat:
             await services.add_subscription(session, user, cat)
-            return f"Готово 🔔 Сообщу, когда появятся события по «{cat}».", None, None
-        return "Категория не найдена.", None, None
+            return _note(f"Готово 🔔 Сообщу, когда появятся события по «{cat}».")
+        return _note("Категория не найдена.")
 
     if action == "pg:sub":
         # pg:sub:<slug>[:<back>] — the back code rides along so the re-rendered
@@ -591,27 +624,27 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         back = parts[1].strip() if len(parts) > 1 else ""
         page = await services.get_page_by_slug(session, slug)
         if page is None or slug not in ui.TRACKABLE_PAGE_SLUGS:
-            return "Страница не найдена.", None, None
+            return _note("Страница не найдена.")
         subscribed = await services.toggle_page_subscription(session, user, slug)
         note = (
             "Отслеживаю обновления 🔔 Пришлю сообщение, когда организаторы выложат новые ссылки."
             if subscribed else "Больше не отслеживается 🔕"
         )
         text, att = ui.info_page_view(page, subscribed=subscribed, back=back or None)
-        return note, text, att
+        return _edit(note, text, att)
 
     if action.startswith("pg:") or action == "pg":
         slug = arg if action == "pg" else action[3:]
         slug = (slug or "").strip()
         page = await services.get_page_by_slug(session, slug)
         if page is None:
-            return "Страница не найдена — возможно, её сняли с публикации.", None, None
+            return _note("Страница не найдена — возможно, её сняли с публикации.")
         subscribed = await services.is_page_subscribed(session, user, slug)
         text, att = ui.info_page_view(page, subscribed=subscribed, back=(arg or "").strip() or None)
-        return None, text, att
+        return _append(None, text, att)
 
     logger.info("unknown callback payload: %r", callback.get("payload"))
-    return "Кнопка устарела — открой меню заново.", None, None
+    return _note("Кнопка устарела — открой меню заново.")
 
 
 # ---------- transport ----------
@@ -672,9 +705,18 @@ async def handle_update(session: AsyncSession, update: dict[str, Any], client: M
     if update_type == "message_callback":
         callback = update.get("callback") or {}
         callback_id = callback.get("callback_id")
-        notification, new_text, attachments = await _callback_reply(session, callback, user)
+        notification, new_text, attachments, mode = await _callback_reply(session, callback, user)
         if can_send and callback_id:
-            await _answer(client, callback_id, notification, new_text, attachments)  # type: ignore[arg-type]
+            if mode == "append" and new_text is not None:
+                # append navigation: the tapped message keeps its content —
+                # answer the callback WITHOUT a message payload (the client
+                # omits the notification key entirely when text is None, and
+                # an empty JSON body is a valid /answers call), then post the
+                # screen as a new message at the bottom of the chat.
+                await _answer(client, callback_id, notification, None, None)  # type: ignore[arg-type]
+                await _send(client, sender_id, new_text, attachments)  # type: ignore[arg-type]
+            else:
+                await _answer(client, callback_id, notification, new_text, attachments)  # type: ignore[arg-type]
         else:
             logger.info(
                 "callback reply suppressed (no token/callback_id): %r %r",

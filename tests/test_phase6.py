@@ -19,13 +19,17 @@ class FakeClient:
         self.token = "fake"
         self.sent = []
         self.answered = []
+        self.screens = []
 
     async def send_message(self, user_id=None, chat_id=None, text="", **extra):
         self.sent.append({"user_id": user_id, "text": text, **extra})
+        self.screens.append({"text": text, "attachments": extra.get("attachments")})
         return {"ok": True}
 
     async def answer_callback(self, callback_id, text=None, message=None):
         self.answered.append({"callback_id": callback_id, "notification": text, "message": message})
+        if message is not None:
+            self.screens.append({"text": message.get("text"), "attachments": message.get("attachments")})
         return {"ok": True}
 
 

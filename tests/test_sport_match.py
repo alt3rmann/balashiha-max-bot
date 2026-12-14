@@ -210,7 +210,7 @@ async def test_subscribe_any_callback(session, seed_event):
     session.add(user)
     await session.commit()
 
-    note, msg, att = await _callback_reply(session, {"payload": "sub:any:футбол"}, user)
+    note, msg, att, mode = await _callback_reply(session, {"payload": "sub:any:футбол"}, user)
     assert "футбол" in (note or "")
     subs = await services.list_subscriptions(session, user)
     assert any(s.category == "футбол" for s in subs)

@@ -14,13 +14,17 @@ class FakeClient:
         self.token = "fake"
         self.sent = []
         self.answered = []
+        self.screens = []
 
     async def send_message(self, user_id=None, chat_id=None, text="", **extra):
         self.sent.append({"user_id": user_id, "text": text, **extra})
+        self.screens.append({"text": text, "attachments": extra.get("attachments")})
         return {"ok": True}
 
     async def answer_callback(self, callback_id, text=None, message=None):
         self.answered.append({"callback_id": callback_id, "notification": text, "message": message})
+        if message is not None:
+            self.screens.append({"text": message.get("text"), "attachments": message.get("attachments")})
         return {"ok": True}
 
 
@@ -171,7 +175,7 @@ async def test_callback_view_card(session, seed_event):
     from app.services import event_ref
     client = FakeClient()
     await handler.handle_update(session, _callback_update(f"ev:view:{event_ref(seed_event)}"), client)
-    msg = client.answered[0]["message"]
+    msg = client.screens[-1]
     assert seed_event.title in msg["text"]
 
 
@@ -228,7 +232,7 @@ async def test_callback_view_back_keeps_filter(session, seed_event):
     client = FakeClient()
     ref = event_ref(seed_event)
     await handler.handle_update(session, _callback_update(f"ev:view:{ref}:2:w:k:10"), client)
-    card = client.answered[-1]["message"]
+    card = client.screens[-1]
     payloads = [b["payload"] for row in card["attachments"][0]["payload"]["buttons"] for b in row]
     assert "ev:fl:2:w:k:10" in payloads  # ◀️ back to filtered page
 
@@ -240,7 +244,7 @@ async def test_callback_view_back_keeps_filter(session, seed_event):
 async def test_callback_subscribe_by_category_index(session, seed_event):
     client = FakeClient()
     await handler.handle_update(session, _callback_update("sub:menu"), client)
-    menu_msg = client.answered[-1]["message"]
+    menu_msg = client.screens[-1]
     assert "Подписки" in menu_msg["text"]
     # the seed category is offered as a subscribe button
     buttons = [b for row in menu_msg["attachments"][0]["payload"]["buttons"] for b in row]
@@ -271,7 +275,7 @@ async def test_callback_unknown_payload(session):
 async def test_callback_help(session):
     client = FakeClient()
     await handler.handle_update(session, _callback_update("help"), client)
-    assert "/report" in client.answered[0]["message"]["text"]
+    assert "/report" in client.screens[-1]["text"]
 
 
 async def test_callback_actor_uses_callback_user_not_bot_message_sender(session, seed_event):
