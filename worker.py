@@ -298,6 +298,17 @@ async def drain_inbox(client: MaxApiClient) -> None:
         logger.info("inbox drain: %d processed, %d failed", stats["processed"], stats["failed"])
 
 
+async def write_heartbeat() -> None:
+    """Freshness marker for the external watchdog. Written ONLY after a
+    cycle where the core lanes (inbox drain + reminders) completed without
+    an exception: a process stuck in a dirty error loop (2026-12-14 outage)
+    must look dead to monitoring even though the loop keeps spinning."""
+    from app.services.settings import set_setting
+
+    async with SessionLocal() as session:
+        await set_setting(session, "worker_heartbeat", datetime.now(timezone.utc).isoformat())
+
+
 async def main() -> None:
     await init_db()
     client = MaxApiClient()
@@ -322,6 +333,11 @@ async def main() -> None:
                 await deliver_feedback_requests(client)
         except Exception:
             logger.exception("worker cycle failed")
+            continue  # no heartbeat on a dirty cycle — watchdog must notice
+        try:
+            await write_heartbeat()
+        except Exception:
+            logger.exception("heartbeat write failed")
 
 
 if __name__ == "__main__":
