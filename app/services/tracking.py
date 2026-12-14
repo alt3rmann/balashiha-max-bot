@@ -108,9 +108,12 @@ async def toggle_occurrence_reminder(session: AsyncSession, user: User, occ: Eve
             Reminder.user_id == user.id,
             Reminder.occurrence_id == occ.id,
             Reminder.lead_minutes == minutes,
-            Reminder.status == ReminderStatus.pending,
         ))).scalar_one_or_none()
         if dup is not None:
+            # unique index is status-blind: revive instead of duplicating
+            if dup.status != ReminderStatus.pending:
+                dup.status = ReminderStatus.pending
+                dup.fire_at = fire_at
             continue
         session.add(Reminder(
             user_id=user.id, event_id=occ.event_id, occurrence_id=occ.id,

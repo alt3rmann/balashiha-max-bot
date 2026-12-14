@@ -87,14 +87,32 @@ async def pending_events(session: AsyncSession, limit: int = 100) -> list[InboxE
     return list((await session.execute(stmt)).scalars())
 
 
-async def process_one(session: AsyncSession, row: InboxEvent, client=None) -> bool:
+async def process_one(session: AsyncSession, row: InboxEvent, client=None, *,
+                      update_id: str | None = None, payload_text: str | None = None) -> bool:
     """Process a single inbox row. Returns True on success; failures are stored
-    on the row (attempts/last_error) so a worker can retry later without loss."""
+    on the row (attempts/last_error) so a worker can retry later without loss.
+
+    Pass update_id/payload_text captured BEFORE any prior iteration's rollback:
+    rollback expires every session object unconditionally, and reading
+    row.update_id here would trigger a lazy refresh — a synchronous IO inside
+    async context that raises MissingGreenlet OUTSIDE the try below, killing
+    the whole drain loop (production outage 2026-12-14). Direct callers that
+    hold a fresh row may omit both; the fallback read is then safe."""
+    if update_id is None or payload_text is None:
+        try:
+            if update_id is None:
+                update_id = row.update_id
+            if payload_text is None:
+                payload_text = row.payload
+        except Exception:
+            # Expired ORM object without pre-captured values: fail gracefully
+            # instead of raising MissingGreenlet synchronously and killing
+            # the whole drain loop.
+            return False
     from ..bot import handle_update  # lazy import: services <-> bot cycle
 
-    update_id = row.update_id  # capture before any rollback expires attrs
     try:
-        payload = json.loads(row.payload)
+        payload = json.loads(payload_text)
         if not isinstance(payload, dict):
             raise ValueError("stored payload is not an object")
         await handle_update(session, payload, client=client)
@@ -112,8 +130,13 @@ async def process_one(session: AsyncSession, row: InboxEvent, client=None) -> bo
 async def process_pending(session: AsyncSession, limit: int = 100, client=None) -> dict[str, int]:
     """Drain retryable inbox rows. Safe to call repeatedly from a worker."""
     stats = {"processed": 0, "failed": 0}
-    for row in await pending_events(session, limit=limit):
-        if await process_one(session, row, client=client):
+    rows = await pending_events(session, limit=limit)
+    # Capture values up-front: a rollback in any iteration expires ALL rows
+    # in this list, and lazy-refreshing them later raises MissingGreenlet
+    # synchronously — before process_one's try, killing the whole drain.
+    captured = [(row, row.update_id, row.payload) for row in rows]
+    for row, update_id, payload_text in captured:
+        if await process_one(session, row, client=client, update_id=update_id, payload_text=payload_text):
             stats["processed"] += 1
         else:
             stats["failed"] += 1

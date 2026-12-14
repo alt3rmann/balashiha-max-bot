@@ -23,10 +23,18 @@ async def schedule_reminder(
         Reminder.user_id == user.id,
         Reminder.event_id == event_id,
         Reminder.lead_minutes == lead_minutes,
-        Reminder.status == ReminderStatus.pending,
+        Reminder.occurrence_id.is_(None),
     )
     existing = (await session.execute(stmt)).scalar_one_or_none()
     if existing is not None:
+        # The unique index ignores status, so a cancelled row still occupies
+        # the key. Revive it instead of inserting a duplicate (IntegrityError
+        # caused the 2026-12-14 poisonous inbox row).
+        if existing.status != ReminderStatus.pending:
+            existing.status = ReminderStatus.pending
+            existing.fire_at = fire_at
+            await session.commit()
+            await session.refresh(existing)
         return existing
     reminder = Reminder(user_id=user.id, event_id=event_id, fire_at=fire_at, lead_minutes=lead_minutes)
     session.add(reminder)
