@@ -167,7 +167,7 @@ class FakeClient:
     def __init__(self):
         pass
 
-    async def send_message(self, user_id, text):
+    async def send_message(self, user_id, text, attachments=None, **kw):
         FakeClient.sent.append((user_id, text))
 
 

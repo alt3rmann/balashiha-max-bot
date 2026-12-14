@@ -164,12 +164,15 @@ async def deliver(
     Returns (sent, failed). Log rows are committed per-user so a mid-batch
     crash never re-sends to people already notified."""
     occ_id = occurrence.id if occurrence is not None else None
+    from ..bot.ui import notify_keyboard
+
+    attachments = notify_keyboard(event)
     sent = failed = 0
     for user in users:
         if await already_notified(session, event.id, user.id, kind, occ_id):
             continue
         try:
-            await client.send_message(user_id=user.max_user_id, text=text)
+            await client.send_message(user_id=user.max_user_id, text=text, attachments=attachments)
         except Exception:
             failed += 1
             logger.exception("notify %s/%s to %s failed", event.id, kind, user.max_user_id)

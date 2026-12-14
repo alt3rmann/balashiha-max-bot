@@ -162,13 +162,16 @@ async def deliver_due_reminders(client: MaxApiClient) -> None:
                 lines.append(f"🔗 {link}")
             text = "\n".join(lines)
             if client.token:
+                from app.bot.ui import notify_keyboard
                 from app.models import User
                 user = (
                     await session.execute(select(User).where(User.id == reminder.user_id))
                 ).scalar_one_or_none()
                 if user is not None:
                     try:
-                        await client.send_message(user_id=user.max_user_id, text=text)
+                        await client.send_message(
+                            user_id=user.max_user_id, text=text,
+                            attachments=notify_keyboard(event))
                     except Exception:
                         logger.exception("reminder %s delivery failed", reminder.id)
                         continue
@@ -226,6 +229,8 @@ async def send_feedback_requests(client: MaxApiClient, session_factory=None) -> 
             attachments = keyboard([
                 cb("👍 Понравилось", f"fb:{ref}:up"),
                 cb("👎 Не очень", f"fb:{ref}:down"),
+            ], [
+                cb("🏠 Главное меню", "menu"),
             ])
             sent = False
             if client.token:

@@ -242,6 +242,27 @@ def cb(text: str, payload: str) -> dict[str, Any]:
     return {"type": "callback", "text": text, "payload": payload}
 
 
+def event_ref(event: Any) -> str:
+    """The short user-facing ref used in ev:view payloads: first 8 hex chars."""
+    return str(event.id).replace("-", "")[:8]
+
+
+def notify_keyboard(event: Any | None = None) -> list[dict[str, Any]]:
+    """Inline keyboard for every proactive (non-reply) message: reminders,
+    new-event notices, change/cancel broadcasts, feedback asks.
+
+    Root cause of the 2026-12 customer complaint: proactive messages arrived
+    bare, so the only way back to navigation was scrolling up to the last
+    menu message. Every outgoing message must carry its own way home.
+    MAX has no persistent reply-keyboard (unlike Telegram) — a per-message
+    button is the only available pattern."""
+    rows: list[list[dict[str, Any]]] = []
+    if event is not None:
+        rows.append([cb("🎫 К событию", f"ev:view:{event_ref(event)}")])
+    rows.append([cb("🏠 Главное меню", "menu")])
+    return keyboard(*rows)
+
+
 def keyboard(*rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Wrap button rows into the attachments list for a message body."""
     return [{"type": "inline_keyboard", "payload": {"buttons": [r for r in rows if r]}}]

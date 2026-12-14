@@ -190,10 +190,16 @@ async def notify_page_subscribers(session: AsyncSession, client, slug: str) -> t
         return 0, 0
     users = await list_page_subscribers(session, slug)
     text = page_update_text(page)
+    from ..bot.ui import cb, keyboard
+
+    attachments = keyboard(
+        [cb("📄 Открыть страницу", f"pg:{slug}")],
+        [cb("🏠 Главное меню", "menu")],
+    )
     sent = failed = 0
     for user in users:
         try:
-            await client.send_message(user_id=user.max_user_id, text=text)
+            await client.send_message(user_id=user.max_user_id, text=text, attachments=attachments)
         except Exception:
             failed += 1
             logger.exception("page notify %s to %s failed", slug, user.max_user_id)
