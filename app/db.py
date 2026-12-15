@@ -183,6 +183,21 @@ async def _seed_info_pages(conn) -> None:
         ))
 
 
+async def _migrate_question_answers(conn) -> None:
+    """Answer-in-admin flow (Phase 6.2b): organizer_questions gets
+    answer_text/answered_at/answered_by. Idempotent: columns added only
+    when missing (SQLite has no ADD COLUMN IF NOT EXISTS)."""
+    from sqlalchemy import text
+
+    ts = "TIMESTAMPTZ" if conn.dialect.name == "postgresql" else "DATETIME"
+    if not await _has_column(conn, "organizer_questions", "answer_text"):
+        await conn.execute(text("ALTER TABLE organizer_questions ADD COLUMN answer_text TEXT"))
+    if not await _has_column(conn, "organizer_questions", "answered_at"):
+        await conn.execute(text(f"ALTER TABLE organizer_questions ADD COLUMN answered_at {ts}"))
+    if not await _has_column(conn, "organizer_questions", "answered_by"):
+        await conn.execute(text("ALTER TABLE organizer_questions ADD COLUMN answered_by VARCHAR(100)"))
+
+
 async def init_db(bind=None) -> None:
     bind = bind or engine
     async with bind.begin() as conn:
@@ -208,4 +223,5 @@ async def init_db(bind=None) -> None:
         await _migrate_event_type(conn)
         await _migrate_recurrence(conn)
         await _migrate_feedback(conn)
+        await _migrate_question_answers(conn)
         await _seed_info_pages(conn)

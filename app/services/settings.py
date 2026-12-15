@@ -10,6 +10,9 @@ IMPORT_ENABLED_KEY = "import_enabled"
 IMPORT_LAST_KEY = "import_last"
 # Comma-separated hours before event start when reminders fire, e.g. "24,2".
 REMINDER_LEADS_KEY = "reminder_leads"
+# Comma-separated max_user_id's that get a MAX ping when a new
+# «вопрос организаторам» arrives. Empty string = nobody.
+ADMIN_NOTIFY_USERS_KEY = "admin_notify_users"
 # ТЗ «за день / за 2 часа». A prod row in the settings table overrides this —
 # update it through /admin/settings after deploy.
 DEFAULT_REMINDER_LEADS = [24, 2]  # hours
@@ -36,6 +39,26 @@ async def get_reminder_leads(session: AsyncSession) -> list[int]:
 
 async def set_reminder_leads(session: AsyncSession, leads: list[int]) -> None:
     await set_setting(session, REMINDER_LEADS_KEY, ",".join(str(h) for h in sorted(set(leads), reverse=True)))
+
+
+def parse_admin_notify_users(raw: str | None) -> list[int]:
+    """'123, 456;789' -> [123, 456, 789]. Non-numeric junk is dropped —
+    typos in settings must never crash the question flow."""
+    ids: list[int] = []
+    for part in (raw or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ids.append(int(part))
+        except ValueError:
+            continue
+    return list(dict.fromkeys(ids))
+
+
+async def get_admin_notify_users(session: AsyncSession) -> list[int]:
+    raw = await get_setting(session, ADMIN_NOTIFY_USERS_KEY, "")
+    return parse_admin_notify_users(raw)
 
 
 def lead_label(minutes: int) -> str:

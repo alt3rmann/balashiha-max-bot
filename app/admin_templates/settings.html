@@ -22,4 +22,19 @@
     </div>
   </form>
 </section>
+
+<section class="panel">
+  <div class="panel-head"><svg class="ic"><use href="#i-bell"/></svg>Вопросы организаторам</div>
+  <form method="post" action="/admin/settings" class="form-grid" style="padding: 18px 20px;">
+    <input type="hidden" name="reminder_leads" value="{{ reminder_leads }}">
+    <div class="field span-2">
+      <label for="f-notify">Уведомления админам в бота (max_user_id через запятую)</label>
+      <input id="f-notify" type="text" name="admin_notify_users" value="{{ admin_notify_users }}" placeholder="123456789, 987654321" inputmode="numeric" maxlength="500">
+      <span class="hint">Кому приходит сообщение «Новый вопрос организаторам» в MAX. max_user_id можно посмотреть на странице пользователя в админке. Пустая строка — никому не слать.</span>
+    </div>
+    <div class="span-2">
+      <button class="btn primary" type="submit"><svg class="ic"><use href="#i-check"/></svg>Сохранить</button>
+    </div>
+  </form>
+</section>
 {% endblock %}

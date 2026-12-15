@@ -606,6 +606,7 @@ async def login_submit(
         password, settings.admin_password
     ):
         request.session["admin"] = True
+        request.session["admin_username"] = username
         return RedirectResponse("/admin", status_code=303)
     _flash(request, "Неверный логин или пароль", "error")
     return RedirectResponse("/admin/login", status_code=303)
@@ -1312,25 +1313,73 @@ async def question_mark_answered(request: Request, question_id: int, session: As
     return RedirectResponse("/admin/questions", status_code=303)
 
 
+@router.post("/questions/{question_id}/answer")
+async def question_answer(request: Request, question_id: int, session: AsyncSession = Depends(get_session)):
+    """Answer in the admin + delivery to the user in MAX.
+
+    The answer is committed BEFORE the send attempt, so a MAX failure can
+    never lose the text — the admin sees a warning and can retry/resend in
+    MAX by hand."""
+    _require_admin(request)
+    from .bot import MaxApiClient
+    from .bot.ui import notify_keyboard
+    from .models import OrganizerQuestion, User
+    from .services.feedback import answer_organizer_question
+
+    q = (await session.execute(
+        select(OrganizerQuestion).where(OrganizerQuestion.id == question_id))).scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="question not found")
+    form = dict(await request.form())
+    raw_answer = form.get("answer_text") or ""
+    answer = raw_answer.strip() if isinstance(raw_answer, str) else ""
+    if not answer:
+        _flash(request, "Ответ не может быть пустым", "error")
+        return RedirectResponse("/admin/questions", status_code=303)
+    user = (await session.execute(select(User).where(User.id == q.user_id))).scalar_one_or_none()
+    answered_by = request.session.get("admin_username") or settings.admin_username or None
+    await answer_organizer_question(session, q, answer, answered_by)
+    delivered = False
+    if user is not None:
+        try:
+            await MaxApiClient().send_message(
+                user_id=user.max_user_id,
+                text=f"💬 Ответ организаторов на ваш вопрос:\n\n{answer}",
+                attachments=notify_keyboard(),
+            )
+            delivered = True
+        except Exception:
+            logger.exception("question %s answer delivery to %s failed", q.id, user.max_user_id)
+    if delivered:
+        _flash(request, "Ответ сохранён и отправлен пользователю в MAX")
+    else:
+        _flash(request, "Ответ сохранён, но не дошёл до пользователя в MAX — отправьте вручную", "warn")
+    return RedirectResponse("/admin/questions", status_code=303)
+
+
 # ---------------- settings ----------------
 
 @router.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
-    from .services.settings import get_reminder_leads
+    from .services.settings import get_reminder_leads, get_setting, ADMIN_NOTIFY_USERS_KEY
     leads = await get_reminder_leads(session)
+    notify_users = await get_setting(session, ADMIN_NOTIFY_USERS_KEY, "")
     return templates.TemplateResponse(request, "settings.html", _ctx(
         request, reminder_leads=",".join(str(h) for h in leads), leads_error=None,
+        admin_notify_users=notify_users or "",
     ))
 
 
 @router.post("/settings")
 async def settings_save(request: Request, session: AsyncSession = Depends(get_session)):
     _require_admin(request)
-    from .services.settings import set_reminder_leads
+    from .services.settings import set_reminder_leads, get_setting, ADMIN_NOTIFY_USERS_KEY
 
     form = dict(await request.form())
     raw = (form.get("reminder_leads") or "").strip()
+    raw_notify = form.get("admin_notify_users") or ""
+    raw_notify = raw_notify.strip() if isinstance(raw_notify, str) else ""
     leads, bad = [], []
     for part in raw.replace(";", ",").split(","):
         part = part.strip()
@@ -1348,10 +1397,11 @@ async def settings_save(request: Request, session: AsyncSession = Depends(get_se
     if bad or not leads:
         err = "Интервалы — целые часы через запятую, например 24,2" + (f". Не понял: {', '.join(bad)}" if bad else "")
         return templates.TemplateResponse(request, "settings.html", _ctx(
-            request, reminder_leads=raw, leads_error=err,
+            request, reminder_leads=raw, leads_error=err, admin_notify_users=raw_notify,
         ), status_code=422)
     await set_reminder_leads(session, leads)
-    _flash(request, "Интервалы напоминаний сохранены. Применяются к новым подпискам.")
+    await set_setting(session, ADMIN_NOTIFY_USERS_KEY, raw_notify[:500])
+    _flash(request, "Настройки сохранены. Интервалы применяются к новым подпискам.")
     return RedirectResponse("/admin/settings", status_code=303)
 
 

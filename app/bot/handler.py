@@ -262,7 +262,7 @@ async def _handle_free_text(session: AsyncSession, text: str, user) -> tuple[str
     return rtext, att
 
 
-async def _handle_pending_state(session: AsyncSession, text: str, user) -> tuple[str, list | None] | None:
+async def _handle_pending_state(session: AsyncSession, text: str, user, client=None) -> tuple[str, list | None] | None:
     """Stateful input intercept (Phase 6): runs BEFORE sport_match — a pending
     prompt owns the next plain-text message no matter how sport-like it looks.
     Returns None when there is no active state (normal handling continues).
@@ -275,6 +275,12 @@ async def _handle_pending_state(session: AsyncSession, text: str, user) -> tuple
     if state.state == "awaiting_question":
         await services.add_organizer_question(session, user, text)
         await services.clear_user_state(session, user)
+        # admins get a MAX ping with a link to the admin inbox; failures
+        # inside never reach the user-facing reply
+        try:
+            await services.notify_admins_new_question(session, client, text)
+        except Exception:
+            logger.exception("admin question notify failed")
         return (
             "Принял, передал организаторам ✅ Спасибо!\n"
             "Ответим в меру возможностей — а пока можно посмотреть афишу.",
@@ -292,12 +298,12 @@ async def _handle_pending_state(session: AsyncSession, text: str, user) -> tuple
     return None
 
 
-async def _handle_command(session: AsyncSession, text: str, user) -> tuple[str, list | None]:
+async def _handle_command(session: AsyncSession, text: str, user, client=None) -> tuple[str, list | None]:
     """Text commands — kept working, now returning (text, attachments)."""
     # pending multi-step input owns the next plain-text message; this check
     # must precede sport_match so a question like «хоккей» isn't misread
     # as a sport search while the bot waits for the question text
-    pending = await _handle_pending_state(session, text, user)
+    pending = await _handle_pending_state(session, text, user, client)
     if pending is not None:
         return pending
     parts = text.split(maxsplit=1)
@@ -739,7 +745,7 @@ async def handle_update(session: AsyncSession, update: dict[str, Any], client: M
     if not text:
         logger.info("update %s has no text; ignored", update_type)
         return
-    reply, attachments = await _handle_command(session, text, user)
+    reply, attachments = await _handle_command(session, text, user, client)
     if can_send:
         await _send(client, sender_id, reply, attachments)  # type: ignore[arg-type]
     else:

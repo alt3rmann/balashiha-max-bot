@@ -384,3 +384,149 @@ def _session_factory(session):
             return _ctx()
 
     return _Factory()
+
+
+# ---------- 6.2b answer-in-admin + admin notifications ----------
+
+
+async def test_answer_saved_and_delivered_to_max(client, session, admin_creds, monkeypatch):
+    """(а)+(б): POST /admin/questions/{id}/answer stores the answer with
+    answered_at/answered_by, flips status, and pushes the answer into MAX."""
+    await _login(client)
+    user = await _mk_user(session, max_user_id=555)
+    q = OrganizerQuestion(user_id=user.id, text="когда каток?")
+    session.add(q)
+    await session.commit()
+
+    sent = []
+
+    async def fake_send(self, user_id=None, chat_id=None, text="", **extra):
+        sent.append({"user_id": user_id, "text": text, **extra})
+        return {"ok": True}
+
+    from app.bot import MaxApiClient
+    monkeypatch.setattr(MaxApiClient, "send_message", fake_send)
+
+    r = await client.post(f"/admin/questions/{q.id}/answer", data={"answer_text": "в декабре"}, follow_redirects=False)
+    assert r.status_code == 303
+    await session.refresh(q)
+    assert q.status == "answered"
+    assert q.answer_text == "в декабре"
+    assert q.answered_at is not None
+    assert q.answered_by == "admin"
+    assert len(sent) == 1
+    assert sent[0]["user_id"] == 555
+    assert "в декабре" in sent[0]["text"]
+    assert "Ответ организаторов" in sent[0]["text"]
+    assert sent[0]["attachments"]  # notify_keyboard
+
+
+async def test_answer_delivery_failure_keeps_answer(client, session, admin_creds, monkeypatch):
+    """MAX send failure: answer is still committed, admin gets a warning flash."""
+    await _login(client)
+    user = await _mk_user(session, max_user_id=556)
+    q = OrganizerQuestion(user_id=user.id, text="вопрос")
+    session.add(q)
+    await session.commit()
+
+    async def broken_send(self, *a, **kw):
+        raise RuntimeError("no dialog with bot")
+
+    from app.bot import MaxApiClient
+    monkeypatch.setattr(MaxApiClient, "send_message", broken_send)
+
+    r = await client.post(f"/admin/questions/{q.id}/answer", data={"answer_text": "ответ"}, follow_redirects=True)
+    assert r.status_code == 200
+    await session.refresh(q)
+    assert q.status == "answered"
+    assert q.answer_text == "ответ"
+    assert "не дошёл" in r.text
+
+
+async def test_answered_question_shows_answer_text(client, session, admin_creds):
+    """(г): the list renders the stored answer on answered rows."""
+    await _login(client)
+    user = await _mk_user(session, max_user_id=557)
+    q = OrganizerQuestion(
+        user_id=user.id, text="вопрос три", status="answered",
+        answer_text="потому что гладиолус", answered_by="admin",
+        answered_at=datetime.now(timezone.utc),
+    )
+    session.add(q)
+    await session.commit()
+    r = await client.get("/admin/questions")
+    assert r.status_code == 200
+    assert "потому что гладиолус" in r.text
+
+
+async def test_empty_answer_rejected(client, session, admin_creds):
+    await _login(client)
+    user = await _mk_user(session, max_user_id=558)
+    q = OrganizerQuestion(user_id=user.id, text="вопрос")
+    session.add(q)
+    await session.commit()
+    r = await client.post(f"/admin/questions/{q.id}/answer", data={"answer_text": "  "}, follow_redirects=False)
+    assert r.status_code == 303
+    await session.refresh(q)
+    assert q.status == "new"
+    assert q.answer_text is None
+
+
+async def test_new_question_notifies_admins_from_setting(session, monkeypatch):
+    """(в): user ids from the admin_notify_users setting get the ping."""
+    from app.services.settings import set_setting, ADMIN_NOTIFY_USERS_KEY
+    await set_setting(session, ADMIN_NOTIFY_USERS_KEY, "1001, 1002")
+    client = FakeClient()
+    sent_before = len(client.sent)
+    await handler.handle_update(session, _cb_update("ask"), client)
+    await handler.handle_update(session, _msg_update("Когда каток?"), client)
+    admin_msgs = [m for m in client.sent if m["user_id"] in (1001, 1002)]
+    assert len(admin_msgs) == 2
+    assert "Когда каток?" in admin_msgs[0]["text"]
+    assert "Новый вопрос" in admin_msgs[0]["text"]
+    assert "bal.tensey.ru/admin/questions" in admin_msgs[0]["text"]
+    rows = list((await session.execute(select(OrganizerQuestion))).scalars())
+    assert len(rows) == 1
+
+
+async def test_new_question_empty_setting_notifies_nobody(session):
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("ask"), client)
+    await handler.handle_update(session, _msg_update("вопросик"), client)
+    notify = [m for m in client.sent if "Новый вопрос" in m["text"]]
+    assert notify == []
+    rows = list((await session.execute(select(OrganizerQuestion))).scalars())
+    assert len(rows) == 1
+
+
+async def test_admin_notify_failure_does_not_lose_question(session, monkeypatch):
+    """A recipient with no dialog raises inside send — question is still saved."""
+    from app.services.settings import set_setting, ADMIN_NOTIFY_USERS_KEY
+    await set_setting(session, ADMIN_NOTIFY_USERS_KEY, "9999")
+
+    client = FakeClient()
+
+    async def flaky(user_id=None, chat_id=None, text="", **extra):
+        if user_id == 9999:
+            raise RuntimeError("user never wrote to the bot")
+        return {"ok": True}
+
+    orig = client.send_message
+    client.send_message = flaky
+    await handler.handle_update(session, _cb_update("ask"), client)
+    client.send_message = flaky
+    await handler.handle_update(session, _msg_update("вопрос с ошибкой"), client)
+    rows = list((await session.execute(select(OrganizerQuestion))).scalars())
+    assert len(rows) == 1
+    assert rows[0].text == "вопрос с ошибкой"
+
+
+async def test_settings_page_saves_admin_notify_users(client, session, admin_creds):
+    await _login(client)
+    r = await client.get("/admin/settings")
+    assert r.status_code == 200
+    assert "admin_notify_users" in r.text
+    r = await client.post("/admin/settings", data={"reminder_leads": "24,2", "admin_notify_users": "111, 222"}, follow_redirects=False)
+    assert r.status_code == 303
+    from app.services.settings import get_admin_notify_users
+    assert await get_admin_notify_users(session) == [111, 222]

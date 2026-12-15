@@ -4,7 +4,7 @@
 <header class="page-head">
   <div>
     <h1>Вопросы организаторам <span class="count">{{ total }}</span></h1>
-    <p class="page-sub">Вопросы из бота (кнопка «❓ Вопрос организаторам» в разделе помощи). Ответов в боте нет — отвечайте пользователю в MAX напрямую и отмечайте вопрос отвеченным.</p>
+    <p class="page-sub">Вопросы из бота (кнопка «❓ Вопрос организаторам» в разделе помощи). Ответ пишется здесь — пользователю приходит сообщение в MAX. Кнопка-галочка — ручное закрытие без ответа.</p>
   </div>
 </header>
 
@@ -29,7 +29,24 @@
     <tbody>
       {% for it in entries %}
       <tr>
-        <td class="col-title">{{ it.question.text }}</td>
+        <td class="col-title">
+          {{ it.question.text }}
+          {% if it.question.answer_text %}
+          <div class="ev-meta" style="margin-top:6px">
+            <span>💬 {{ it.question.answer_text }}</span>
+            <span class="muted">{{ fmt_msk(it.question.answered_at) }}{% if it.question.answered_by %}, {{ it.question.answered_by }}{% endif %}</span>
+          </div>
+          {% endif %}
+          {% if it.question.status == "new" %}
+          <details style="margin-top:6px">
+            <summary class="ev-title" style="cursor:pointer">Ответить</summary>
+            <form method="post" action="/admin/questions/{{ it.question.id }}/answer" style="margin-top:6px">
+              <textarea name="answer_text" rows="3" required maxlength="4000" style="width:100%;box-sizing:border-box" placeholder="Ответ пользователю — уйдёт ему сообщением в MAX"></textarea>
+              <button class="btn primary" type="submit" style="margin-top:6px">Отправить ответ</button>
+            </form>
+          </details>
+          {% endif %}
+        </td>
         <td>
           <a class="ev-title" href="/admin/users/{{ it.user.id }}">{{ it.label }}</a>
           <div class="ev-meta"><span class="muted">id {{ it.user.max_user_id }}</span>{% if it.user.username %}<span class="muted">@{{ it.user.username }}</span>{% endif %}</div>
