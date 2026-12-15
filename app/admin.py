@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, or_, select, Text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .bot.ui import event_card
@@ -1117,17 +1117,29 @@ async def analytics_page(request: Request, days: int = 10, session: AsyncSession
 
 
 @router.get("/users", response_class=HTMLResponse)
-async def users_index(request: Request, page: int = 1, session: AsyncSession = Depends(get_session)):
+async def users_index(request: Request, page: int = 1, q: str = "", session: AsyncSession = Depends(get_session)):
     _require_admin(request)
     from .models import Favorite, Subscription, User
 
     page = max(1, page)
-    total = int((await session.execute(
-        select(func.count()).select_from(User).where(User.max_user_id != settings.max_bot_user_id)
-    )).scalar_one())
+    q = (q or "").strip()
+    base = select(User).where(User.max_user_id != settings.max_bot_user_id)
+    count_q = select(func.count()).select_from(User).where(User.max_user_id != settings.max_bot_user_id)
+    if q:
+        # func.lower on both sides: sqlite's ilike is case-insensitive only
+        # for latin, postgres collations vary for cyrillic — folding both
+        # sides keeps «анна»→«Анна» working everywhere.
+        needle = func.lower(f"%{q}%")
+        cond = or_(
+            func.lower(cast(User.max_user_id, Text)).like(needle),
+            func.lower(func.coalesce(User.username, "")).like(needle),
+            func.lower(func.coalesce(User.first_name, "")).like(needle),
+        )
+        base = base.where(cond)
+        count_q = count_q.where(cond)
+    total = int((await session.execute(count_q)).scalar_one())
     rows = list((await session.execute(
-        select(User).where(User.max_user_id != settings.max_bot_user_id)
-        .order_by(User.created_at.desc()).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)
+        base.order_by(User.created_at.desc()).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)
     )).scalars())
     entries = []
     for user in rows:
@@ -1140,7 +1152,7 @@ async def users_index(request: Request, page: int = 1, session: AsyncSession = D
         entries.append({"user": user, "label": _user_label(user), "subs": subs, "fav_count": fav_count})
     pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     return templates.TemplateResponse(request, "users_list.html", _ctx(
-        request, entries=entries, page=page, pages=pages, total=total,
+        request, entries=entries, page=page, pages=pages, total=total, q=q,
     ))
 
 
