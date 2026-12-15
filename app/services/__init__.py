@@ -1,4 +1,4 @@
-from .events import upsert_events, list_events, list_events_filtered, count_events_filtered, list_categories, get_event, get_event_by_user_ref, event_ref, parse_age_range, list_block_locations, list_location_events
+from .events import upsert_events, list_events, list_events_filtered, count_events_filtered, list_categories, get_event, get_event_by_user_ref, event_ref, parse_age_range, list_block_locations, list_location_events, block_list, block_matches_clause
 from .users import get_or_create_user
 from .favorites import add_favorite, remove_favorite, list_favorites, is_favorite
 from .subscriptions import add_subscription, list_subscriptions, remove_subscription, remove_subscription_category

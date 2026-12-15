@@ -150,7 +150,7 @@ async def test_create_mass_with_block_and_format(client, session, admin_creds):
     ev = (await session.execute(select(Event))).scalar_one()
     assert (ev.event_type, ev.block, ev.format) == ("mass", "longevity", "личный")
     r = await client.get(f"/admin/events/{ev.id}/edit")
-    assert 'value="longevity" selected' in r.text
+    assert 'value="longevity" checked' in r.text
 
 
 async def test_competition_ignores_block(client, session, admin_creds):

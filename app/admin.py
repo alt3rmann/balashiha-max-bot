@@ -338,26 +338,36 @@ def _parse_status(form: dict, current: str | None, errors: list[str]) -> str:
     return EventStatus.announced.value if published else EventStatus.draft.value
 
 
-def _parse_classification(form: dict, current: Event | None, errors: list[str]) -> dict:
+def _parse_classification(form, current: Event | None, errors: list[str]) -> dict:
     """event_type / block / format from the form.
 
-    Block is required for mass events and dropped for competitions. A form
-    without the selects (old cached page) keeps the event's current values,
-    so a save from a stale tab never reclassifies the event."""
+    Block is required for mass events (one or several checkboxes, stored as a
+    csv composite like category) and dropped for competitions. A form without
+    the selects (old cached page) keeps the event's current values, so a save
+    from a stale tab never reclassifies the event."""
     if "event_type" not in form and current is not None:
         etype, block = current.event_type or "competition", current.block
     else:
         etype = (form.get("event_type") or "competition").strip()
-        block = (form.get("block") or "").strip() or None
+        # the field is checkboxes now: several 'block' values may arrive.
+        # Legacy clients posting a single value still work — it is a 1-element list.
+        picked = [b.strip() for b in _form_multi(form, "block") if b.strip()]
         if etype not in EVENT_TYPES:
             errors.append("Неизвестный тип события")
             etype = "competition"
         if etype == "mass":
-            if block is None:
+            if not picked:
                 errors.append("Для массового мероприятия выберите блок")
-            elif block not in EVENT_BLOCKS:
-                errors.append("Неизвестный блок массового мероприятия")
                 block = None
+            else:
+                unknown = [b for b in picked if b not in EVENT_BLOCKS]
+                if unknown:
+                    errors.append("Неизвестный блок массового мероприятия")
+                    block = None
+                else:
+                    # canonical EVENT_BLOCKS order, deduped — stable csv
+                    ordered = [b for b in EVENT_BLOCKS if b in picked]
+                    block = ",".join(ordered)
         else:
             block = None
     if "format" not in form and current is not None:
@@ -691,12 +701,15 @@ async def event_create(request: Request, session: AsyncSession = Depends(get_ses
     _require_admin(request)
     raw_form = await request.form()
     form = dict(raw_form)
-    fields, errors = _form_to_fields(form)
+    fields, errors = _form_to_fields(raw_form)
     rec = _parse_recurrence(raw_form, None, errors)
     data = _event_form_data(None) | {k: v for k, v in form.items()} | _recurrence_echo(raw_form)
     data["is_free"] = form.get("is_free") == "on"
     data["status"] = fields["status"]
     data["is_active"] = fields["is_active"]
+    # checkboxes echo: rebuild the csv so the error page re-checks every pick
+    if "event_type" in form:
+        data["block"] = ",".join(b for b in _form_multi(raw_form, "block") if b.strip())
     if errors:
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=None, data=data, errors=errors, preview=None,
@@ -749,13 +762,15 @@ async def event_update(request: Request, event_id: str, session: AsyncSession = 
     raw_form = await request.form()
     form = dict(raw_form)
     old_status = status_value(ev)
-    fields, errors = _form_to_fields(form, current_status=old_status, current=ev)
+    fields, errors = _form_to_fields(raw_form, current_status=old_status, current=ev)
     rec = _parse_recurrence(raw_form, ev, errors)
     if errors:
         data = _event_form_data(ev) | {k: v for k, v in form.items()} | _recurrence_echo(raw_form)
         data["is_free"] = form.get("is_free") == "on"
         data["status"] = fields["status"]
         data["is_active"] = fields["is_active"]
+        if "event_type" in form:
+            data["block"] = ",".join(b for b in _form_multi(raw_form, "block") if b.strip())
         return templates.TemplateResponse(request, "event_form.html", _ctx(
             request, event=ev, data=data, errors=errors, preview=event_card(ev)[0],
             preview_buttons=_preview_buttons(ev),

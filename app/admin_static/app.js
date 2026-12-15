@@ -131,11 +131,9 @@
   var typeSel = document.querySelector("[data-type-select]");
   var blockField = document.querySelector("[data-block-field]");
   if (typeSel && blockField) {
-    var blockSel = blockField.querySelector("select");
     var syncBlock = function () {
       var mass = typeSel.value === "mass";
       blockField.hidden = !mass;
-      if (blockSel) blockSel.required = mass;
     };
     typeSel.addEventListener("change", syncBlock);
     syncBlock();

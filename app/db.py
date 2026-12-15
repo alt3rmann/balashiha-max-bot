@@ -75,6 +75,9 @@ async def _migrate_event_type(conn) -> None:
         await conn.execute(text("ALTER TABLE events ADD COLUMN format VARCHAR(100)"))
     await conn.execute(text("UPDATE events SET event_type='mass' WHERE event_type IS NULL"))
     if pg:
+        # multi-block (Анна 2026-12): block may hold a csv composite, widen the
+        # column. SQLite does not enforce varchar length — no action needed.
+        await conn.execute(text("ALTER TABLE events ALTER COLUMN block TYPE VARCHAR(80)"))
         await conn.execute(text("ALTER TABLE events ALTER COLUMN event_type SET DEFAULT 'competition'"))
     await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_events_event_type ON events (event_type)"))
     await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_events_block ON events (block)"))

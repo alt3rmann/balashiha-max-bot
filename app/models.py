@@ -104,8 +104,10 @@ class Event(Base):
     event_type: Mapped[str] = mapped_column(
         String(20), default="competition", server_default="competition", index=True,
     )
-    # Mass-event block (EVENT_BLOCKS); always NULL for competitions.
-    block: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    # Mass-event block (EVENT_BLOCKS); always NULL for competitions. May hold
+    # several blocks as a comma-separated value ("parks,longevity") — the same
+    # composite pattern as category; each element is one of EVENT_BLOCKS.
+    block: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
     # личный / командный / free short text (admin datalist).
     format: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # Life-cycle status, the source of truth for bot visibility. is_active /

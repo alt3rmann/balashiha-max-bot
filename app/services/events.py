@@ -210,12 +210,33 @@ def _text_matches(ev: Event, needle: str | None) -> bool:
     return needle.lower() in hay
 
 
+def block_list(event_or_value) -> list[str]:
+    """Blocks of an event as a list: the block column may be a csv composite
+    ("parks,longevity") — a single legacy value is a one-element list."""
+    raw = getattr(event_or_value, "block", event_or_value)
+    if not raw:
+        return []
+    return [p.strip() for p in str(raw).split(",") if p.strip()]
+
+
+def block_matches_clause(block: str):
+    """WHERE clause matching events whose block csv CONTAINS `block` as a whole
+    comma-separated element. Plain substring LIKE would false-match partial
+    names, so the four shapes are exact / head / tail / middle."""
+    return or_(
+        Event.block == block,
+        Event.block.like(f"{block},%"),
+        Event.block.like(f"%,{block}"),
+        Event.block.like(f"%,{block},%"),
+    )
+
+
 def _classification_clause(stmt, event_type: str | None, block: str | None):
     """Optional event_type / block narrowing shared by list/count."""
     if event_type:
         stmt = stmt.where(Event.event_type == event_type)
     if block:
-        stmt = stmt.where(Event.block == block)
+        stmt = stmt.where(block_matches_clause(block))
     return stmt
 
 
@@ -329,7 +350,7 @@ async def list_block_locations(session: AsyncSession, block: str, limit: int = 3
     the park/ground pickers of the «Системное расписание» branch."""
     stmt = (
         select(Event.location)
-        .where(*visible_events_clause(), Event.block == block, Event.location.is_not(None))
+        .where(*visible_events_clause(), block_matches_clause(block), Event.location.is_not(None))
         .distinct()
         .order_by(Event.location)
         .limit(limit)
@@ -344,7 +365,7 @@ async def list_location_events(session: AsyncSession, block: str, location: str)
         select(Event)
         .where(
             *visible_events_clause(),
-            Event.block == block,
+            block_matches_clause(block),
             Event.location == location,
             func.coalesce(Event.ends_at, Event.starts_at) >= datetime.now(timezone.utc),
         )
