@@ -792,12 +792,18 @@ dialog.confirm[open]::backdrop { animation: fade-in .3s ease; }
 
 /* ---------- recurrence (Phase 3) ---------- */
 .weekdays { display: flex; flex-wrap: wrap; gap: 8px; }
-.wd { position: relative; cursor: pointer; }
-.wd input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.wd { position: relative; cursor: pointer; display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+/* Only the day-checkbox is visually hidden (the chip replaces it);
+   per-day time inputs (wd-time) must stay visible — the blanket
+   `.wd input` rule used to swallow them (Anna's "where do I type
+   the time?" 2026-12-15). */
+.wd input[type="checkbox"] { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .wd span { display: inline-grid; place-items: center; min-width: 44px; height: 36px; padding: 0 10px; border-radius: 10px;
   border: 1px solid var(--line, #dfe5e2); background: #fff; font-weight: 600; color: var(--ink-700); }
 .wd input:checked + span { background: var(--green-600); border-color: var(--green-600); color: #fff; }
 .wd input:focus-visible + span { box-shadow: var(--ring); }
+.wd-time { width: 76px; height: 30px; padding: 0 4px; border: 1px solid var(--line, #dfe5e2); border-radius: 8px;
+  font-size: 13px; text-align: center; cursor: text; }
 .manual-dates { display: flex; flex-wrap: wrap; gap: 6px; }
 .md-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 999px;
   background: var(--green-100); color: var(--green-700); font-size: 13px; font-weight: 600; }

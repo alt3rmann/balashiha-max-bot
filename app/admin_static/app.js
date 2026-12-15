@@ -131,9 +131,18 @@
   var typeSel = document.querySelector("[data-type-select]");
   var blockField = document.querySelector("[data-block-field]");
   if (typeSel && blockField) {
+    // Don't hide the field silently: a disabled-but-visible state with the
+    // hint text explains WHY there's no block picker (Anna 2026-12-15:
+    // "can't find the block selector" — it was hidden with no explanation).
+    var compNote = document.createElement("span");
+    compNote.className = "hint";
+    compNote.textContent = "Блок не нужен: соревнования идут в боте отдельной веткой, без разделов физкультуры";
+    compNote.style.display = "none";
+    blockField.parentNode.insertBefore(compNote, blockField.nextSibling);
     var syncBlock = function () {
       var mass = typeSel.value === "mass";
       blockField.hidden = !mass;
+      compNote.style.display = mass ? "none" : "";
     };
     typeSel.addEventListener("change", syncBlock);
     syncBlock();
