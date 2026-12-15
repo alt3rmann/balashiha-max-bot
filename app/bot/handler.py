@@ -375,6 +375,14 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
     if action == "help":
         text, att = ui.help_screen()
         return _append(None, text, att)
+    if action == "myid":
+        # Organizers need their max_user_id for the admin_notify_users
+        # setting; asking them to dig it out of MAX internals doesn't work.
+        return _edit(
+            None,
+            f"Твой id в MAX: `{user.max_user_id}`\n\nПерешли его администратору афиши — нужен для уведомлений и настроек.",
+            ui.keyboard([ui.cb("🏠 Меню", "menu")]),
+        )
 
     # ---------- service scenarios (Phase 6) ----------
     if action == "ask":

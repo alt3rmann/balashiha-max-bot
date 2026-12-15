@@ -332,7 +332,7 @@ def main_menu() -> tuple[str, list[dict[str, Any]]]:
 
 def help_screen() -> tuple[str, list[dict[str, Any]]]:
     return HELP_TEXT, keyboard(
-        [cb("❓ Вопрос организаторам", "ask")],
+        [cb("❓ Вопрос организаторам", "ask"), cb("🆔 Мой id", "myid")],
         [cb("🏠 Меню", "menu")],
     )
 
