@@ -428,6 +428,14 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             locations = await services.list_block_locations(session, sub)
             text, att = ui.location_picker_view(locations, sub)
             return _append(None, text, att)
+        if sub == "ice:events":
+            # afisha of the ice block (parse_payload folds 'mass:sched:ice:events'
+            # into action 'mass:sched' + arg 'ice:events'). Append-mode entry
+            # like mass:events; further paging/filtering rides ev:fl edit mode
+            # with scope 'i'.
+            state = ui.FilterState(per="m", scope="i")
+            text, att = await _events_screen(session, state, user=user)
+            return _append(None, text, att)
         if sub == "ice":
             titles = {}
             for slug, _fallback in ui.ICE_PAGE_SLUGS:
@@ -461,11 +469,14 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             title="🌿 Активное долголетие — выбери вид активности:")
         return _append(None, text, att)
     if action == "mass:gto":
-        page = await services.get_page_by_slug(session, "gto")
-        if page is None:
-            return _note("Страница не найдена — возможно, её сняли с публикации.")
-        subscribed = await services.is_page_subscribed(session, user, "gto")
-        text, att = ui.info_page_view(page, subscribed=subscribed, back="mass")
+        # ГТО branch: 'mass:gto' is the section hub (afisha + info entries),
+        # 'mass:gto:events' the afisha of block gto. The bare info page used
+        # to be the whole branch — it hid every block-gto event (Анна 2026-12).
+        if (arg or "").strip() == "events":
+            state = ui.FilterState(per="m", scope="g")
+            text, att = await _events_screen(session, state, user=user)
+            return _append(None, text, att)
+        text, att = ui.gto_section_view()
         return _append(None, text, att)
 
     if action.startswith("occrem"):

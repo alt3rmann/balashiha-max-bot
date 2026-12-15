@@ -86,7 +86,7 @@
         <label for="f-district">Район / мкр</label>
         <input id="f-district" type="text" name="district" value="{{ data.district }}" list="district-list" placeholder="Центр, мкр. Дзержинского…" maxlength="255">
         <datalist id="district-list">
-          {% for s in ["Центр", "Железнодорожный", "мкр. Дзержинского", "мкр. Сакраменто", "мкр. Ольгино", "мкр. Кучино", "мкр. Южный", "мкр. Заря", "мкр. Гагарина", "мкр. 22 микрорайон", "мкр. Салтыковка", "Авиакор", "Новое Павлиново", "Никольско-Архангельский", "Пехра-Покровское", "Полтево", "Иванисово"] %}<option value="{{ s }}">{% endfor %}
+          {% for s in ["Центр", "Железнодорожный", "мкр Дзержинского", "мкр Авиаторов", "мкр Сакраменто", "мкр Ольгино", "мкр Кучино", "мкр Южный", "мкр Заря", "мкр Гагарина", "мкр 22 микрорайон", "мкр Салтыковка", "мкр Балашиха 2", "Авиакор", "Новое Павлиново", "Никольско-Архангельский", "Пехра-Покровское", "Полтево", "Иванисово"] %}<option value="{{ s }}">{% endfor %}
         </datalist>
       </div>
       <div class="field span-2">
@@ -125,7 +125,7 @@
   <section class="fsec" data-recurrence>
     <header class="fsec-head">
       <span class="fsec-ic tone-green"><svg class="ic"><use href="#i-clock"/></svg></span>
-      <div><h2>Повторы</h2><p>Для регулярных занятий: одно событие и календарь дат. Время каждой даты берётся из поля «Начало»</p></div>
+      <div><h2>Повторы</h2><p>Для регулярных занятий: одно событие и календарь дат. Время даты берётся из поля «Начало», для отдельных дней недели его можно задать своё</p></div>
     </header>
     <div class="grid">
       <div class="field">
@@ -149,9 +149,12 @@
         <label>Дни недели</label>
         <div class="weekdays">
           {% for code, label in WEEKDAY_LABELS.items() %}
-          <label class="wd"><input type="checkbox" name="recurrence_days" value="{{ code }}"{% if code in data.recurrence_days %} checked{% endif %}><span>{{ label }}</span></label>
+          <label class="wd"><input type="checkbox" name="recurrence_days" value="{{ code }}"{% if code in data.recurrence_days %} checked{% endif %}><span>{{ label }}</span>
+            <input type="time" class="wd-time" name="rtime_{{ code }}" value="{{ data.recurrence_times.get(code, '') }}" aria-label="Время: {{ label }}">
+          </label>
           {% endfor %}
         </div>
+        <span class="hint">Своё время у дня недели — например пн/ср/пт в 11:00, вт/чт в 14:00. Пусто = время из поля «Начало»</span>
       </div>
       <div class="field" data-rec-show="weekly">
         <label for="f-until">Повторять до</label>

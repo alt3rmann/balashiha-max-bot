@@ -470,3 +470,171 @@ async def test_untrack_drops_occurrence_reminders_too(session):
     await cancel_pending_reminders(session, u, ev.id)
     rems = list((await session.execute(select(Reminder))).scalars())
     assert rems and all(r.status == ReminderStatus.cancelled for r in rems)
+
+
+# ---------------- 3b: per-weekday times ----------------
+
+def _times_series(**kw) -> Event:
+    """mon/wed/fri at 11:00, tue/thu at 14:00; template 18:30."""
+    fields = dict(
+        recurrence_days="mon,tue,wed,thu,fri",
+        recurrence_times='{"mon":"11:00","wed":"11:00","fri":"11:00","tue":"14:00","thu":"14:00"}',
+    )
+    fields.update(kw)
+    return _series(**fields)
+
+
+async def test_weekly_per_day_times(session):
+    from app.services.recurrence import generate_occurrences
+    ev = _times_series()
+    session.add(ev)
+    await session.commit()
+    await generate_occurrences(session, ev, now=NOW)
+    local = sorted(_aware(o.starts_at).astimezone(MSK) for o in await _occs(session, ev))
+    assert local and {d.weekday() for d in local} == {0, 1, 2, 3, 4}
+    for d in local:
+        want = (11, 0) if d.weekday() in (0, 2, 4) else (14, 0)
+        assert (d.hour, d.minute) == want, d
+    assert all(_aware(o.ends_at) - _aware(o.starts_at) == timedelta(minutes=90) for o in await _occs(session, ev))
+
+
+async def test_per_day_times_fallback_to_starts_at(session):
+    """A weekday without an override uses the template time of starts_at;
+    NULL recurrence_times is the fully legacy behaviour."""
+    from app.services.recurrence import generate_occurrences
+    ev = _series(recurrence_days="mon,sat",
+                 recurrence_times='{"mon":"11:00"}')  # sat has no override
+    session.add(ev)
+    await session.commit()
+    await generate_occurrences(session, ev, now=NOW)
+    local = sorted(_aware(o.starts_at).astimezone(MSK) for o in await _occs(session, ev))
+    for d in local:
+        want = (11, 0) if d.weekday() == 0 else (18, 30)
+        assert (d.hour, d.minute) == want, d
+
+
+async def test_per_day_times_garbage_json_falls_back(session):
+    from app.services.recurrence import generate_occurrences, parse_times
+    assert parse_times(None) == {} and parse_times("") == {}
+    assert parse_times("not json") == {} and parse_times('["mon"]') == {}
+    assert parse_times('{"mon":"x","fri":"25:99","tue":"09:30"}') == {"tue": parse_times('{"tue":"09:30"}')["tue"]}
+    ev = _series(recurrence_times="{oops")
+    session.add(ev)
+    await session.commit()
+    await generate_occurrences(session, ev, now=NOW)
+    local = [_aware(o.starts_at).astimezone(MSK) for o in await _occs(session, ev)]
+    assert local and all((d.hour, d.minute) == (18, 30) for d in local)
+
+
+async def test_change_day_time_regenerates_future(session):
+    """Editing a day's time replaces untouched future rows of that day."""
+    from app.services.recurrence import generate_occurrences, regenerate_future
+    ev = _times_series()
+    session.add(ev)
+    await session.commit()
+    await generate_occurrences(session, ev, now=NOW)
+    before = await _occs(session, ev)
+    mon_before = [o for o in before if _aware(o.starts_at).astimezone(MSK).weekday() == 0]
+    assert mon_before and all(_aware(o.starts_at).astimezone(MSK).hour == 11 for o in mon_before)
+    ev.recurrence_times = '{"mon":"16:00","wed":"11:00","fri":"11:00","tue":"14:00","thu":"14:00"}'
+    await session.commit()
+    await regenerate_future(session, ev, now=NOW)
+    rows = await _occs(session, ev)
+    local = {_aware(o.starts_at).astimezone(MSK) for o in rows}
+    assert {d.hour for d in local if d.weekday() == 0} == {16}
+    # other days unchanged and kept (same slots survive regeneration)
+    tue_ids = {o.id for o in before if _aware(o.starts_at).astimezone(MSK).weekday() == 1}
+    assert tue_ids <= {o.id for o in rows}
+    assert {d.hour for d in local if d.weekday() == 1} == {14}
+
+
+async def test_regenerate_with_times_keeps_manual_edits(session):
+    from app.services.recurrence import cancel_occurrence, generate_occurrences, regenerate_future
+    ev = _times_series()
+    session.add(ev)
+    await session.commit()
+    await generate_occurrences(session, ev, now=NOW)
+    occs = await _occs(session, ev)
+    victim = next(o for o in occs if _aware(o.starts_at).astimezone(MSK).weekday() == 0)
+    victim_start = _aware(victim.starts_at).astimezone(MSK)
+    await cancel_occurrence(session, victim, "remont")
+    ev.recurrence_times = '{"mon":"16:00","wed":"11:00","fri":"11:00","tue":"14:00","thu":"14:00"}'
+    await session.commit()
+    await regenerate_future(session, ev, now=NOW)
+    rows = await _occs(session, ev)
+    victim2 = next(o for o in rows if o.id == victim.id)
+    assert victim2.status == OccurrenceStatus.cancelled and victim2.note == "remont"
+    assert _aware(victim2.starts_at).astimezone(MSK) == victim_start  # old 11:00 slot kept
+
+
+async def test_reminder_fire_at_uses_per_day_time(session):
+    """fire_at of a reminder on a per-day-time occurrence is start - lead."""
+    from app.services.recurrence import generate_occurrences
+    ev = _times_series()
+    session.add(ev)
+    await session.commit()
+    await generate_occurrences(session, ev, now=NOW)
+    occs = await _occs(session, ev)
+    mon = next(o for o in occs if _aware(o.starts_at).astimezone(MSK).weekday() == 0)
+    tue = next(o for o in occs if _aware(o.starts_at).astimezone(MSK).weekday() == 1)
+    u = await _user(session, 911)
+    for occ in (mon, tue):
+        session.add(Reminder(user_id=u.id, event_id=ev.id, occurrence_id=occ.id,
+                             fire_at=_aware(occ.starts_at) - timedelta(minutes=120), lead_minutes=120))
+    await session.commit()
+    for occ, (hh, mm) in ((mon, (11, 0)), (tue, (14, 0))):
+        rem = (await session.execute(select(Reminder).where(Reminder.occurrence_id == occ.id))).scalar_one()
+        start_local = _aware(occ.starts_at).astimezone(MSK)
+        assert (start_local.hour, start_local.minute) == (hh, mm)
+        assert _aware(rem.fire_at) == _aware(occ.starts_at) - timedelta(minutes=120)
+
+
+async def test_display_dates_picks_upcoming_per_day_time(session):
+    from app.services.recurrence import display_dates_for, generate_occurrences
+    ev = _times_series()
+    session.add(ev)
+    await session.commit()
+    await generate_occurrences(session, ev, now=NOW)
+    got = await display_dates_for(session, [ev], now=NOW)
+    assert ev.id in got
+    d = _aware(got[ev.id]).astimezone(MSK)
+    # NOW is Monday 12:00 MSK — today's 11:00 slot already passed, so the
+    # nearest date is Tuesday at 14:00.
+    assert d.weekday() == 1 and (d.hour, d.minute) == (14, 0)
+
+
+async def test_manual_mode_unaffected_by_recurrence_times(session):
+    """Manual series never reads recurrence_times; dates are exactly as given."""
+    from app.services.recurrence import set_manual_dates
+    ev = _series(recurrence_kind="manual", recurrence_days=None,
+                 recurrence_times='{"mon":"11:00"}')
+    session.add(ev)
+    await session.commit()
+    d1 = datetime(2030, 6, 3, 18, 30, tzinfo=MSK).astimezone(timezone.utc)  # Monday 18:30
+    assert await set_manual_dates(session, ev, [d1], now=NOW) == 1
+    rows = await _occs(session, ev)
+    assert len(rows) == 1 and _aware(rows[0].starts_at) == d1
+
+
+async def test_rolling_extend_preserves_template_time_with_per_day_times(session):
+    """sync_event_start must not copy an overridden occurrence's clock time
+    into Event.starts_at, or the fallback time would drift."""
+    from app.services.recurrence import rolling_extend
+    ev = _times_series(recurrence_days="mon,sat",
+                       recurrence_times='{"mon":"11:00"}')  # sat falls back to 18:30
+    session.add(ev)
+    await session.commit()
+    # Sunday 2030-06-02 12:00 MSK: the next occurrence is Monday 11:00 — an
+    # overridden time, exactly what must NOT leak into the template.
+    sun = datetime(2030, 6, 2, 9, 0, tzinfo=timezone.utc)
+    await rolling_extend(session, now=sun)
+    await session.refresh(ev)
+    tmpl = _aware(ev.starts_at).astimezone(MSK)
+    assert (tmpl.hour, tmpl.minute) == (18, 30)  # template time preserved
+    assert tmpl.date().isoformat() == "2030-06-03"  # but the date follows the next slot
+    # extend one week later: Saturdays must still be generated at 18:30
+    later = sun + timedelta(weeks=1)
+    await rolling_extend(session, now=later)
+    local = [_aware(o.starts_at).astimezone(MSK) for o in await _occs(session, ev)]
+    assert {d.hour for d in local if d.weekday() == 5} == {18}
+    assert {d.hour for d in local if d.weekday() == 0} == {11}

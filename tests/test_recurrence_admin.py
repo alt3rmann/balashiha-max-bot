@@ -268,3 +268,91 @@ async def test_occurrence_forms_have_confirm(client, session, admin_creds):
     forms = re.findall(r"<form[^>]*occurrences/[^>]*>", r.text)
     assert forms
     assert all("data-confirm-title" in f and "data-confirm-ok" in f for f in forms)
+
+
+# ---------------- 3b: per-weekday times in the admin ----------------
+
+async def test_form_has_per_day_time_inputs(client, admin_creds):
+    await _login(client)
+    r = await client.get("/admin/events/new")
+    for code in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
+        assert f'name="rtime_{code}"' in r.text
+
+
+async def test_create_weekly_with_per_day_times(client, session, admin_creds):
+    await _login(client)
+    start = _future_local(1)
+    data = {**BASE, "starts_at": start.strftime("%Y-%m-%dT%H:%M"),
+            "recurrence_kind": "weekly", "duration_minutes": "90",
+            "recurrence_days": ["mon", "tue", "wed", "thu", "fri"],
+            "rtime_mon": "11:00", "rtime_wed": "11:00", "rtime_fri": "11:00",
+            "rtime_tue": "14:00", "rtime_thu": "14:00"}
+    r = await client.post("/admin/events/new", data=data, follow_redirects=False)
+    assert r.status_code == 303, r.text[:2000]
+    ev = (await session.execute(select(Event))).scalar_one()
+    import json as _j
+    assert _j.loads(ev.recurrence_times) == {"mon": "11:00", "wed": "11:00", "fri": "11:00",
+                                             "tue": "14:00", "thu": "14:00"}
+    occs = await _occs(session, ev)
+    assert occs
+    for o in occs:
+        d = _aware(o.starts_at).astimezone(MSK)
+        want = "11:00" if d.weekday() in (0, 2, 4) else "14:00"
+        assert d.strftime("%H:%M") == want, d
+    # the edit form shows the saved per-day times
+    r = await client.get(f"/admin/events/{ev.id}/edit")
+    assert 'name="rtime_mon" value="11:00"' in r.text
+    assert 'name="rtime_tue" value="14:00"' in r.text
+
+
+async def test_per_day_time_without_override_falls_back(client, session, admin_creds):
+    await _login(client)
+    start = _future_local(1)  # 18:30
+    data = {**BASE, "starts_at": start.strftime("%Y-%m-%dT%H:%M"),
+            "recurrence_kind": "weekly", "duration_minutes": "90",
+            "recurrence_days": ["mon", "sat"], "rtime_mon": "11:00"}
+    r = await client.post("/admin/events/new", data=data, follow_redirects=False)
+    assert r.status_code == 303
+    ev = (await session.execute(select(Event))).scalar_one()
+    occs = await _occs(session, ev)
+    assert occs
+    for o in occs:
+        d = _aware(o.starts_at).astimezone(MSK)
+        want = "11:00" if d.weekday() == 0 else "18:30"
+        assert d.strftime("%H:%M") == want, d
+
+
+async def test_bad_per_day_time_rejected(client, session, admin_creds):
+    await _login(client)
+    start = _future_local(1).strftime("%Y-%m-%dT%H:%M")
+    for bad in ("25:00", "abc", "9:99"):
+        r = await client.post("/admin/events/new", data={
+            **BASE, "starts_at": start, "recurrence_kind": "weekly",
+            "recurrence_days": ["mon"], "rtime_mon": bad})
+        assert r.status_code == 422, bad
+    assert (await session.execute(select(Event))).scalars().first() is None
+    # the echo keeps the typed value
+    r = await client.post("/admin/events/new", data={
+        **BASE, "starts_at": start, "recurrence_kind": "weekly",
+        "recurrence_days": ["mon"], "rtime_mon": "25:00"})
+    assert 'name="rtime_mon" value="25:00"' in r.text
+
+
+async def test_edit_day_time_regenerates_occurrences(client, session, admin_creds):
+    await _login(client)
+    ev = await _create_weekly(client, session, days=("mon", "sat"))
+    occs_before = await _occs(session, ev)
+    assert all(_aware(o.starts_at).astimezone(MSK).strftime("%H:%M") == "18:30" for o in occs_before)
+    form = {**BASE, "starts_at": _future_local(1).strftime("%Y-%m-%dT%H:%M"),
+            "recurrence_kind": "weekly", "duration_minutes": "90",
+            "recurrence_days": ["mon", "sat"], "rtime_mon": "11:00"}
+    r = await client.post(f"/admin/events/{ev.id}/edit", data=form, follow_redirects=False)
+    assert r.status_code == 303, r.text[:2000]
+    rows = await _occs(session, ev)
+    mons = [o for o in rows if _aware(o.starts_at).astimezone(MSK).weekday() == 0]
+    sats = [o for o in rows if _aware(o.starts_at).astimezone(MSK).weekday() == 5]
+    assert mons and all(_aware(o.starts_at).astimezone(MSK).strftime("%H:%M") == "11:00" for o in mons)
+    assert sats and all(_aware(o.starts_at).astimezone(MSK).strftime("%H:%M") == "18:30" for o in sats)
+    # Saturday rows were not regenerated (reminders/ids survive)
+    sat_before = {o.id for o in occs_before if _aware(o.starts_at).astimezone(MSK).weekday() == 5}
+    assert sat_before == {o.id for o in sats}

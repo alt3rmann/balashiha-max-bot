@@ -250,12 +250,25 @@ def _age_bounds(age: str | None) -> tuple[str, str]:
     return str(rng[0]), str(rng[1])
 
 
+def _times_form_data(raw_json: str | None) -> dict:
+    """recurrence_times JSON -> {code: 'HH:MM'} for the template."""
+    if not raw_json:
+        return {}
+    try:
+        raw = json.loads(raw_json)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {c: str(v) for c, v in raw.items() if c in WEEKDAY_CODES}
+
+
 def _event_form_data(ev: Event | None) -> dict:
     if ev is None:
         return {"is_free": True, "is_active": True, "status": EventStatus.announced.value,
                 "event_type": "competition", "block": "", "format": "",
                 "recurrence_kind": "none", "recurrence_days": [], "recurrence_until": "",
-                "duration_minutes": "", "manual_dates": []}
+                "duration_minutes": "", "manual_dates": [], "recurrence_times": {}}
     age_from, age_to = _age_bounds(ev.age)
     return {
         "title": ev.title or "", "category": ev.category or "",
@@ -276,6 +289,7 @@ def _event_form_data(ev: Event | None) -> dict:
         "recurrence_until": fmt_msk(ev.recurrence_until, "%Y-%m-%d") if ev.recurrence_until else "",
         "duration_minutes": str(ev.duration_minutes or ""),
         "manual_dates": [],
+        "recurrence_times": _times_form_data(ev.recurrence_times),
     }
 
 
@@ -285,6 +299,16 @@ _PHONE_RE = re.compile(r"^[+]?[\d\s()\-]{5,20}$")
 # Sport dictionary lives in services/sports (shared with the importer).
 from .services.sports import BASE_SPORT_SUGGESTIONS, normalize_category  # noqa: F401
 
+
+
+def _normalize_district(value: str | None) -> str | None:
+    """Customer request (2026-12-15): unified spelling without the dot —
+    'мкр Авиаторов', not 'мкр. Авиаторов' / 'Мкр. Авиаторов'."""
+    val = (value or "").strip()
+    if not val:
+        return None
+    val = re.sub(r"^\s*[Мм]кр\.?\s+", "мкр ", val)
+    return val
 
 
 def _validate_url(value: str | None, label: str, errors: list[str]) -> str | None:
@@ -363,6 +387,24 @@ def _parse_recurrence(form, current: Event | None, errors: list[str]) -> dict | 
         errors.append("Неизвестный режим повторов")
         kind = "none"
     days = [d for d in WEEKDAY_CODES if d in _form_multi(form, "recurrence_days")]
+    # Per-day time overrides: rtime_<code> inputs, HH:MM; empty = template time.
+    # Only checked days are kept — a stray value of an unselected day is noise.
+    times: dict[str, str] = {}
+    for code in WEEKDAY_CODES:
+        if code not in days:
+            continue
+        raw_t = (form.get(f"rtime_{code}") or "").strip()
+        if not raw_t:
+            continue
+        try:
+            hh, mm = raw_t.split(":")
+            hh, mm = int(hh), int(mm)
+            if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                raise ValueError
+        except (ValueError, AttributeError):
+            errors.append(f"Время «{raw_t}» ({code}): формат ЧЧ:ММ")
+            continue
+        times[code] = f"{hh:02d}:{mm:02d}"
     until = None
     raw_until = (form.get("recurrence_until") or "").strip()
     if raw_until:
@@ -404,6 +446,7 @@ def _parse_recurrence(form, current: Event | None, errors: list[str]) -> dict | 
             "recurrence_days": ",".join(days) if kind == "weekly" else None,
             "recurrence_until": until if kind == "weekly" else None,
             "duration_minutes": duration if kind != "none" else None,
+            "recurrence_times": json.dumps(times, ensure_ascii=False) if kind == "weekly" and times else None,
         },
         "manual_dates": sorted(manual),
     }
@@ -424,8 +467,14 @@ def _recurrence_echo(form) -> dict:
     """Repeated fields back into the template after a 422."""
     if "recurrence_kind" not in form:
         return {}
+    times = {}
+    for code in WEEKDAY_CODES:
+        v = (form.get(f"rtime_{code}") or "").strip()
+        if v:
+            times[code] = v
     return {"recurrence_days": _form_multi(form, "recurrence_days"),
-            "manual_dates": [v for v in _form_multi(form, "manual_dates") if v.strip()]}
+            "manual_dates": [v for v in _form_multi(form, "manual_dates") if v.strip()],
+            "recurrence_times": times}
 
 
 def _form_to_fields(
@@ -495,7 +544,7 @@ def _form_to_fields(
         "description": (form.get("description") or "").strip() or None,
         "category": normalize_category(form.get("category")),
         "location": (form.get("location") or "").strip() or None,
-        "district": (form.get("district") or "").strip() or None,
+        "district": _normalize_district(form.get("district")),
         "audience": (form.get("audience") or "").strip() or None,
         "organizer": (form.get("organizer") or "").strip() or None,
         "contact": contact,

@@ -13,6 +13,7 @@ Rows the admin touched (cancel/move/restore => manual_edits=True, or status
 other than scheduled) are never deleted by regeneration.
 """
 import logging
+import json
 from typing import overload
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -59,6 +60,26 @@ def parse_days(value: str | None) -> list[int]:
     return sorted(out)
 
 
+def parse_times(value: str | None) -> dict[str, time]:
+    """JSON '{"mon":"11:00","tue":"14:00"}' -> {code: time}; garbage ignored."""
+    try:
+        raw = json.loads(value) if value else {}
+    except (ValueError, TypeError):
+        return {}
+    out: dict[str, time] = {}
+    if not isinstance(raw, dict):
+        return out
+    for code, hhmm in raw.items():
+        if not isinstance(code, str) or code not in WEEKDAY_CODES or not isinstance(hhmm, str):
+            continue
+        try:
+            h, m = hhmm.split(":")
+            out[code] = time(int(h), int(m))
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
 def _ends(ev: Event, start: datetime) -> datetime | None:
     return start + timedelta(minutes=ev.duration_minutes) if ev.duration_minutes else None
 
@@ -70,7 +91,8 @@ def weekly_slots(ev: Event, now: datetime) -> list[datetime]:
         return []
     now = _aware(now)
     template = _aware(ev.starts_at).astimezone(MSK)
-    tod = time(template.hour, template.minute)
+    default_tod = time(template.hour, template.minute)
+    per_day = parse_times(ev.recurrence_times)
     today = now.astimezone(MSK).date()
     first = max(today, template.date())
     horizon = today + timedelta(weeks=GENERATION_HORIZON_WEEKS)  # exclusive
@@ -82,6 +104,7 @@ def weekly_slots(ev: Event, now: datetime) -> list[datetime]:
         if until_d is not None and d > until_d:
             break
         if d.weekday() in days:
+            tod = per_day.get(WEEKDAY_CODES[d.weekday()], default_tod)
             start = datetime.combine(d, tod, tzinfo=MSK).astimezone(timezone.utc)
             if start > now:
                 slots.append(start)
@@ -249,6 +272,15 @@ async def sync_event_start(session: AsyncSession, event: Event, now: datetime | 
     if occ is None:
         return
     start = _aware(occ.starts_at)
+    if event.recurrence_kind == "weekly":
+        # With per-day times the occurrence's clock time is not the template
+        # time; copying it verbatim would corrupt the fallback time of day in
+        # weekly_slots. Keep the template time, follow only the date.
+        tmpl = _aware(event.starts_at).astimezone(MSK)
+        occ_local = start.astimezone(MSK)
+        start = datetime.combine(
+            occ_local.date(), time(tmpl.hour, tmpl.minute), tzinfo=MSK,
+        ).astimezone(timezone.utc)
     if _aware(event.starts_at) != start:
         event.starts_at = start
         event.ends_at = _aware(occ.ends_at)

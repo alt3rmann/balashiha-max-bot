@@ -108,7 +108,9 @@ async def test_mass_blocks_screen(session):
     assert "mass:sched" in payloads
     assert "mass:events" in payloads
     assert "mass:long" in payloads
-    assert any(p.startswith("pg:gto") for p in payloads)
+    # ГТО opens the section hub (afisha + info), not the bare info page
+    assert "mass:gto" in payloads
+    assert not any(p.startswith("pg:gto") for p in payloads)
 
 
 async def test_mass_sched_screen_back(session):
@@ -517,3 +519,159 @@ async def test_free_text_sport_still_works(session):
     await handler.handle_update(session, upd, client)
     assert client.sent
     assert "самбо" in client.sent[0]["text"].lower()
+
+
+# ---------- gto / ice afisha branches (Анна 2026-12: block events hidden) ----------
+
+async def test_gto_section_hub_two_entries(session):
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("mass:gto"), client)
+    msg = client.screens[-1]
+    payloads = _payloads(msg["attachments"])
+    assert "mass:gto:events" in payloads
+    assert "pg:gto:gto" in payloads
+    rows = msg["attachments"][0]["payload"]["buttons"]
+    back = [b for b in rows[-1] if b["text"].startswith("◀️")]
+    assert back and back[0]["payload"] == "mass"
+
+
+async def test_gto_afisha_shows_only_gto_block(session):
+    _mk_event(session, title="Сдача нормативов ГТО", event_type="mass", block="gto",
+              category="гто", days=5)
+    _mk_event(session, title="Народный забег", event_type="mass", block="mass_events",
+              category="бег", days=5)
+    _mk_event(session, title="Зарядка в парке", event_type="mass", block="parks",
+              category="зарядка", days=5)
+    _mk_event(session, title="Турнир по самбо", event_type="competition",
+              category="самбо", days=5)
+    await session.commit()
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("mass:gto:events"), client)
+    msg = client.screens[-1]
+    assert "Сдача нормативов ГТО" in msg["text"]
+    assert "Народный забег" not in msg["text"]
+    assert "Зарядка в парке" not in msg["text"]
+    assert "Турнир по самбо" not in msg["text"]
+    # default period month, like mass:events
+    assert "месяц" in msg["text"].lower()
+    # back from the gto afisha = the ГТО section hub
+    rows = msg["attachments"][0]["payload"]["buttons"]
+    back = [b for b in rows[-1] if b["text"].startswith("◀️")]
+    assert back and back[0]["payload"] == "mass:gto"
+
+
+async def test_gto_afisha_scope_in_filter_buttons(session):
+    """Paging/filter buttons of the gto feed must carry scope 'g' so edit-mode
+    ev:fl navigation stays inside the block."""
+    _mk_event(session, title="Сдача нормативов ГТО", event_type="mass", block="gto",
+              category="гто", days=5)
+    await session.commit()
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("mass:gto:events"), client)
+    payloads = _payloads(client.screens[-1]["attachments"])
+    ev_fl = [p for p in payloads if p.startswith(("ev:fl:", "ev:fcat:", "ev:fper:", "ev:fage:"))]
+    assert ev_fl, payloads
+    # filter-bar payloads derive from the state: the list payload carries :g scope
+    state = ui.FilterState(per="m", scope="g")
+    assert state.list_payload(0) in payloads or any(p.endswith(":g") for p in ev_fl)
+
+
+async def test_gto_info_page_still_reachable_and_backs_to_hub(session):
+    from app.services.pages import seed_info_pages
+    await seed_info_pages(session)
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("pg:gto:gto"), client)
+    msg = client.screens[-1]
+    assert "ГТО" in msg["text"]
+    rows = msg["attachments"][0]["payload"]["buttons"]
+    back = [b for b in rows[-1] if b["text"].startswith("◀️")]
+    assert back and back[0]["payload"] == "mass:gto"
+
+
+async def test_legacy_pg_gto_mass_still_works(session):
+    """Old pg:gto:mass buttons already posted in chats must keep answering."""
+    from app.services.pages import seed_info_pages
+    await seed_info_pages(session)
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("pg:gto:mass"), client)
+    msg = client.screens[-1]
+    assert "ГТО" in msg["text"]
+    rows = msg["attachments"][0]["payload"]["buttons"]
+    back = [b for b in rows[-1] if b["text"].startswith("◀️")]
+    assert back and back[0]["payload"] == "mass"
+
+
+async def test_ice_view_has_afisha_entry(session):
+    from app.services.pages import seed_info_pages
+    await seed_info_pages(session)
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("mass:sched:ice"), client)
+    msg = client.screens[-1]
+    payloads = _payloads(msg["attachments"])
+    assert "mass:sched:ice:events" in payloads
+    # rink info pages are still there
+    assert any(p.startswith("pg:ice-red-machine") for p in payloads)
+
+
+async def test_ice_afisha_shows_only_ice_block(session):
+    _mk_event(session, title="Красная машина: занятие", event_type="mass", block="ice",
+              category="хоккей", days=5)
+    _mk_event(session, title="Зарядка в парке", event_type="mass", block="parks",
+              category="зарядка", days=5)
+    _mk_event(session, title="Сдача нормативов ГТО", event_type="mass", block="gto",
+              category="гто", days=5)
+    await session.commit()
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("mass:sched:ice:events"), client)
+    msg = client.screens[-1]
+    assert "Красная машина: занятие" in msg["text"]
+    assert "Зарядка в парке" not in msg["text"]
+    assert "Сдача нормативов ГТО" not in msg["text"]
+    # back from the ice afisha = the rink picker
+    rows = msg["attachments"][0]["payload"]["buttons"]
+    back = [b for b in rows[-1] if b["text"].startswith("◀️")]
+    assert back and back[0]["payload"] == "mass:sched:ice"
+
+
+async def test_scoped_afisha_entries_are_append(session):
+    """Section entries to gto/ice feeds append a new message, like mass:events;
+    inside the feed ev:fl paging stays edit-in-place."""
+    from app.bot.handler import _callback_reply
+    from app.models import User
+    user = User(max_user_id=77, first_name="Тест")
+    session.add(user)
+    await session.commit()
+    for payload in ("mass:gto", "mass:gto:events", "mass:sched:ice:events"):
+        *_, mode = await _callback_reply(session, {"payload": payload}, user)
+        assert mode == "append", payload
+    *_, mode = await _callback_reply(session, {"payload": "ev:fl:-1:m:x:0:g"}, user)
+    assert mode == "edit"
+    *_, mode = await _callback_reply(session, {"payload": "ev:fl:-1:m:x:0:i"}, user)
+    assert mode == "edit"
+
+
+async def test_evfl_scoped_gto_feed_roundtrip(session):
+    """A legacy/new ev:fl payload with scope g paginates inside block gto only."""
+    _mk_event(session, title="Сдача нормативов ГТО", event_type="mass", block="gto",
+              category="гто", days=5)
+    _mk_event(session, title="Народный забег", event_type="mass", block="mass_events",
+              category="бег", days=5)
+    await session.commit()
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("ev:fl:-1:m:x:0:g"), client)
+    msg = client.screens[-1]
+    assert "Сдача нормативов ГТО" in msg["text"]
+    assert "Народный забег" not in msg["text"]
+
+
+async def test_pg_sub_red_machine_not_broken(session):
+    """The red-machine update subscription toggle still re-renders the page."""
+    from app.services.pages import seed_info_pages
+    await seed_info_pages(session)
+    client = FakeClient()
+    await handler.handle_update(session, _cb_update("pg:sub:ice-red-machine:ice"), client)
+    assert client.answered[-1]["notification"]
+    assert client.screens[-1] is not None
+    rows = client.screens[-1]["attachments"][0]["payload"]["buttons"]
+    back = [b for b in rows[-1] if b["text"].startswith("◀️")]
+    assert back and back[0]["payload"] == "mass:sched:ice"

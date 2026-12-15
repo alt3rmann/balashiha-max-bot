@@ -108,6 +108,8 @@ async def _migrate_recurrence(conn) -> None:
         await conn.execute(text(f"ALTER TABLE events ADD COLUMN recurrence_until {ts}"))
     if not await _has_column(conn, "events", "duration_minutes"):
         await conn.execute(text("ALTER TABLE events ADD COLUMN duration_minutes INTEGER"))
+    if not await _has_column(conn, "events", "recurrence_times"):
+        await conn.execute(text("ALTER TABLE events ADD COLUMN recurrence_times TEXT"))
     fk = " REFERENCES event_occurrences(id) ON DELETE CASCADE"
     for table in ("reminders", "notification_log"):
         if not await _has_column(conn, table, "occurrence_id"):

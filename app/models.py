@@ -130,6 +130,9 @@ class Event(Base):
     recurrence_days: Mapped[str | None] = mapped_column(String(50), nullable=True)  # "mon,thu,sat"
     recurrence_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Per-weekday time overrides (Phase 3b): JSON '{"mon":"11:00","tue":"14:00"}'.
+    # NULL/empty or a missing day falls back to the time of day of starts_at.
+    recurrence_times: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (UniqueConstraint("source", "external_id", name="uq_event_source_external"),)
 

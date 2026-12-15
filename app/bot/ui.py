@@ -18,7 +18,8 @@ Callback payload grammar (all short, <= 64 chars):
                                      x any
                                off = pagination offset
                                scope = '' global | c competitions |
-                                       m mass_events block | l longevity block
+                                       m mass_events block | l longevity block |
+                                       g gto block | i ice block
     comp                     competitions branch: participant/viewer question
     comp:role:p              participant: competition-sport picker
     comp:role:z              viewer: afisha of all competitions
@@ -30,6 +31,9 @@ Callback payload grammar (all short, <= 64 chars):
     mass:loc:<blk>:<idx>     schedule of one park/ground (index into its
                              distinct-location list; blk p=parks g=grounds)
     mass:events              afisha of mass_events (default period month)
+    mass:gto                 ГТО section hub: afisha entry + info page
+    mass:gto:events          afisha of the gto block (default period month)
+    mass:sched:ice:events    afisha of the ice block (system rink events)
     mass:long                longevity-sport picker
     occrem:<occ-hex>         toggle a reminder on one occurrence date
     pg:<slug>[:<back>]       info page; back codes: mass, ice (default menu)
@@ -108,7 +112,8 @@ class FilterState:
 
     cat: index into services.list_categories or -1 for "any category".
     per/age: one-letter codes, see PERIOD_CODES / AGE_CODES ('a'/'x' = unset).
-    scope: '' global | 'c' competition branch | 'm' mass_events | 'l' longevity.
+    scope: '' global | 'c' competition branch | 'm' mass_events | 'l' longevity
+           | 'g' gto block | 'i' ice block.
            The category index is into the scope-filtered category list.
     """
     cat: int = -1
@@ -123,8 +128,15 @@ class FilterState:
         return f"{base}:{self.scope}" if self.scope else base
 
     def picker_payload(self, kind: str) -> str:
-        """kind: 'fcat' | 'fper' | 'fage' — open picker keeping this state."""
-        return f"ev:{kind}:{self.cat}:{self.per}:{self.age}"
+        """kind: 'fcat' | 'fper' | 'fage' — open picker keeping this state.
+        Scoped feeds must carry the scope through the picker roundtrip —
+        otherwise choosing a sport/period/age silently drops the user into
+        the GLOBAL afisha (scope parsed as ''); the trailing :<off>:<scope>
+        is appended only when scoped so legacy 3-part payloads are unchanged."""
+        base = f"ev:{kind}:{self.cat}:{self.per}:{self.age}"
+        if self.scope:
+            return f"{base}:{self.offset}:{self.scope}"
+        return base
 
     def view_payload(self, ref: str, offset: int | None = None) -> str:
         """Event-card payload that can navigate back to this filtered page."""
@@ -145,6 +157,8 @@ SCOPE_FILTERS: dict[str, tuple[str | None, str | None]] = {
     "c": ("competition", None),
     "m": ("mass", "mass_events"),
     "l": ("mass", "longevity"),
+    "g": ("mass", "gto"),
+    "i": ("mass", "ice"),
 }
 
 
@@ -163,6 +177,11 @@ def scoped_back_payload(state: "FilterState") -> str | None:
         return "mass"
     if state.scope == "l":
         return "mass:long"
+    # gto afisha -> the ГТО section screen; ice afisha -> the rink picker
+    if state.scope == "g":
+        return "mass:gto"
+    if state.scope == "i":
+        return "mass:sched:ice"
     return None
 
 
@@ -365,14 +384,37 @@ def competition_role_view() -> tuple[str, list[dict[str, Any]]]:
 
 
 def mass_blocks_view() -> tuple[str, list[dict[str, Any]]]:
+    # «🎖 ГТО» opens the ГТО section screen (afisha + info page), NOT the
+    # bare info page — Анна 2026-12: block-gto events exist in the DB but
+    # residents never saw them because the only entry was the static page.
+    # Legacy pg:gto:mass buttons in old chats still work (pg handler intact).
     return (
         "🤸 Физкультура для всех — выбери раздел:",
         keyboard(
-            [cb("🎖 ГТО", "pg:gto:mass")],
+            [cb("🎖 ГТО", "mass:gto")],
             [cb("📋 Системное расписание", "mass:sched")],
             [cb("🎉 Массовые мероприятия", "mass:events")],
             [cb("🌿 Активное долголетие", "mass:long")],
             _system_row("menu"),
+        ),
+    )
+
+
+def gto_section_view() -> tuple[str, list[dict[str, Any]]]:
+    """ГТО section hub. Design decision (vs. an afisha with an extra «ℹ»
+    button on top): the feed grammar owns every row of events_list_view —
+    filter bar, numbered events, nav — so bolting a section button into it
+    would special-case one scope inside a generic renderer. A two-tap hub
+    instead composes two UNMODIFIED screens: the scoped afisha (edit-in-place
+    afterwards, same as mass:events) and the info page; both entries are
+    append-mode section transitions, consistent with comp/mass branches."""
+    return (
+        "🎖 ГТО — Готов к труду и обороне.\n"
+        "Здесь мероприятия блока и информация о нормативах:",
+        keyboard(
+            [cb("📅 Афиша событий ГТО", "mass:gto:events")],
+            [cb("ℹ️ О нормативах ГТО", "pg:gto:gto")],
+            _system_row("mass"),
         ),
     )
 
@@ -403,6 +445,12 @@ def ice_view(titles: dict[str, str] | None = None) -> tuple[str, list[dict[str, 
     rows = []
     for slug, fallback in ICE_PAGE_SLUGS:
         rows.append([cb(titles.get(slug) or fallback, f"pg:{slug}:ice")])
+    # Лента системных событий льда (block=ice) — red-machine sessions and
+    # other rink events are entered in the admin but were reachable nowhere
+    # in the bot (Анна 2026-12). mass:sched:ice:events is a dedicated entry
+    # action, not an ev:fl payload: entries are append-mode section
+    # transitions, while ev:fl is reserved for edit-in-place feed paging.
+    rows.append([cb("📅 Афиша ледовых событий", "mass:sched:ice:events")])
     rows.append(_system_row("mass:sched"))
     return "⛸ Катки Балашихи — выбери, что интересует:", keyboard(*rows)
 
@@ -534,12 +582,18 @@ def _filter_rows(
     if categories and 0 <= state.cat < len(categories):
         category = categories[state.cat]
         active = category in (subscribed_categories or set())
+        sub_payload = f"ev:sub:{state.cat}:{state.cat}:{state.per}:{state.age}:{state.offset}"
+        if state.scope:
+            # carry the scope so re-rendering after the toggle stays in the block
+            sub_payload += f":{state.scope}"
         rows.append([cb(
             ("🔕 Отписаться от «" if active else "🔔 Подписаться на «") + category[:24] + "»",
-            f"ev:sub:{state.cat}:{state.cat}:{state.per}:{state.age}:{state.offset}",
+            sub_payload,
         )])
     if not state.is_empty():
-        rows[1].append(cb("❌ Сбросить фильтры", DEFAULT_FILTER.list_payload(0)))
+        # reset clears cat/per/age but keeps the scope — dropping it would
+        # teleport the user from a block afisha into the global feed
+        rows[1].append(cb("❌ Сбросить фильтры", FilterState(scope=state.scope).list_payload(0)))
     return rows
 
 
@@ -857,6 +911,9 @@ TRACKABLE_PAGE_SLUGS = ("ice-red-machine",)
 INFO_PAGE_BACK_TARGETS = {
     "mass": "mass",
     "ice": "mass:sched:ice",
+    # 'gto' = reached from the ГТО section screen (pg:gto:gto); legacy
+    # pg:gto:mass buttons still use 'mass' and land in mass_blocks_view.
+    "gto": "mass:gto",
 }
 
 
