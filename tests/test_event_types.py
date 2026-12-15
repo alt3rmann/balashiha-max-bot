@@ -127,7 +127,7 @@ async def test_form_renders_type_block_format_fields(client, admin_creds):
     assert r.status_code == 200
     for name in ('name="event_type"', 'name="block"', 'name="format"'):
         assert name in r.text
-    assert "Соревнование" in r.text and "Массовое мероприятие" in r.text
+    assert "Соревнование" in r.text and "Физкультура для всех" in r.text
     assert "Активное долголетие" in r.text
     for fmt in ("личный", "командный", "смешанный"):
         assert f'value="{fmt}"' in r.text

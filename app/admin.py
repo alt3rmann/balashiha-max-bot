@@ -83,7 +83,7 @@ STATUS_LABELS: dict[str, str] = {
 # Russian labels for event classification (form selects, list hints).
 EVENT_TYPE_LABELS: dict[str, str] = {
     "competition": "Соревнование",
-    "mass": "Массовое мероприятие",
+    "mass": "Физкультура для всех",
 }
 EVENT_BLOCK_LABELS: dict[str, str] = {
     "parks": "Парки",
@@ -357,12 +357,12 @@ def _parse_classification(form, current: Event | None, errors: list[str]) -> dic
             etype = "competition"
         if etype == "mass":
             if not picked:
-                errors.append("Для массового мероприятия выберите блок")
+                errors.append("Для «Физкультуры для всех» выберите хотя бы один блок")
                 block = None
             else:
                 unknown = [b for b in picked if b not in EVENT_BLOCKS]
                 if unknown:
-                    errors.append("Неизвестный блок массового мероприятия")
+                    errors.append("Неизвестный блок")
                     block = None
                 else:
                     # canonical EVENT_BLOCKS order, deduped — stable csv
