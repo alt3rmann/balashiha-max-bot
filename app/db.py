@@ -215,6 +215,42 @@ async def _migrate_gto_content(conn) -> None:
     ))
 
 
+async def _migrate_red_machine_content(conn) -> None:
+    """Replace the legacy red-machine seed (placeholder registration links)
+    with the current text/links once. Never overwrite an admin's later edits:
+    the update fires only when the row still matches the old seed exactly."""
+    import json as _json
+    from sqlalchemy import select
+    from .models import InfoPage
+    from .services.pages import RED_MACHINE_SLUG, SEED_PAGES
+
+    table = InfoPage.__table__
+    row = (await conn.execute(
+        select(table.c.id, table.c.body, table.c.links).where(table.c.slug == RED_MACHINE_SLUG)
+    )).first()
+    if row is None:
+        return
+    seed = next(page for page in SEED_PAGES if page["slug"] == RED_MACHINE_SLUG)
+    old_body = seed["body"].replace(
+        " (регистрация начинается со вторника)", "",
+    )
+    try:
+        links = _json.loads(row.links or "[]")
+    except (ValueError, TypeError):
+        return
+    placeholder_links = [
+        {"label": "Ссылка для регистрации на субботу", "url": "https://placeholder.example/registration-saturday"},
+        {"label": "Ссылка для регистрации на воскресенье", "url": "https://placeholder.example/registration-sunday"},
+    ]
+    if row.body != old_body or links != placeholder_links:
+        return
+    await conn.execute(table.update().where(
+        table.c.id == row.id, table.c.body == row.body, table.c.links == row.links,
+    ).values(
+        body=seed["body"], links=_json.dumps(seed["links"], ensure_ascii=False),
+    ))
+
+
 async def _migrate_question_answers(conn) -> None:
     """Answer-in-admin flow (Phase 6.2b): organizer_questions gets
     answer_text/answered_at/answered_by. Idempotent: columns added only
@@ -257,4 +293,5 @@ async def init_db(bind=None) -> None:
         await _migrate_feedback(conn)
         await _migrate_question_answers(conn)
         await _migrate_gto_content(conn)
+        await _migrate_red_machine_content(conn)
         await _seed_info_pages(conn)

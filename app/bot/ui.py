@@ -848,7 +848,7 @@ def event_card(
             status = getattr(occ.status, "value", occ.status)
             if status == "cancelled":
                 continue
-            day = fmt_dt(occ.starts_at, "%d.%m")
+            day = fmt_dt(occ.starts_at, "%d.%m %H:%M")
             active = occ.id in occ_reminded
             payload = f"occrem:{occ.id.hex}"
             if back:
@@ -858,7 +858,7 @@ def event_card(
                 break
         if rem_row:
             rows.append(rem_row)
-        lines.append("\n🔔 — напомнить про конкретную дату (кнопки идут в том же порядке, что и даты выше)")
+        lines.append("\n🔔 — напомнить про конкретную дату (кнопки в том же порядке, что и даты выше)")
 
     rows.append([cb("◀️ К списку", _back_payload(back)), cb("🏠 Меню", "menu")])
     return "\n".join(lines), keyboard(*rows)
