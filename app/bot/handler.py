@@ -655,7 +655,8 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
             "Отслеживаю обновления 🔔 Пришлю сообщение, когда организаторы выложат новые ссылки."
             if subscribed else "Больше не отслеживается 🔕"
         )
-        text, att = ui.info_page_view(page, subscribed=subscribed, back=back or None)
+        events = await services.list_red_machine_events(session)
+        text, att = ui.info_page_view(page, subscribed=subscribed, back=back or None, events=events)
         return _edit(note, text, att)
 
     if action.startswith("pg:") or action == "pg":
@@ -665,7 +666,8 @@ async def _callback_reply(session: AsyncSession, callback: dict[str, Any], user)
         if page is None:
             return _note("Страница не найдена — возможно, её сняли с публикации.")
         subscribed = await services.is_page_subscribed(session, user, slug)
-        text, att = ui.info_page_view(page, subscribed=subscribed, back=(arg or "").strip() or None)
+        events = await services.list_red_machine_events(session) if slug == "ice-red-machine" else None
+        text, att = ui.info_page_view(page, subscribed=subscribed, back=(arg or "").strip() or None, events=events)
         return _append(None, text, att)
 
     logger.info("unknown callback payload: %r", callback.get("payload"))

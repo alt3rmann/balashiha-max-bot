@@ -21,6 +21,9 @@
       <textarea id="f-body" name="body" rows="16">{{ page.body }}</textarea>
       <span class="hint">Показывается в боте как есть, переносы строк сохраняются.</span>
     </div>
+    {% if page.slug == trackable_slug %}
+    <p class="hint span-2">Ссылки на запись на субботу и воскресенье обновляются ниже. Даты и время берутся из <a href="/admin?q={{ 'Красная машина' | urlencode }}">расписания мероприятия</a>.</p>
+    {% endif %}
     {% for i in [1, 2, 3] %}
     <div class="field">
       <label for="f-link-label-{{ i }}">Ссылка {{ i }} — подпись</label>

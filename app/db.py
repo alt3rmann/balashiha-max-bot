@@ -183,6 +183,38 @@ async def _seed_info_pages(conn) -> None:
         ))
 
 
+async def _migrate_gto_content(conn) -> None:
+    """Add the official GTO standards link to legacy seeded content once.
+    Never overwrite an admin's later edits."""
+    import json as _json
+    from sqlalchemy import select
+    from .models import InfoPage
+    from .services.pages import SEED_PAGES
+
+    table = InfoPage.__table__
+    row = (await conn.execute(
+        select(table.c.id, table.c.body, table.c.links).where(table.c.slug == "gto")
+    )).first()
+    if row is None:
+        return
+    seed = next(page for page in SEED_PAGES if page["slug"] == "gto")
+    old_body = seed["body"].replace(
+        "Нормативы ГТО по возрастам и ступеням — на официальном сайте ГТО.",
+        "Контакты клуба и разбивка нормативов по возрастам и ступеням будут добавлены администратором.",
+    )
+    try:
+        links = _json.loads(row.links or "[]")
+    except (ValueError, TypeError):
+        return
+    if row.body != old_body or links != seed["links"][:-1]:
+        return
+    await conn.execute(table.update().where(
+        table.c.id == row.id, table.c.body == row.body, table.c.links == row.links,
+    ).values(
+        body=seed["body"], links=_json.dumps(seed["links"], ensure_ascii=False),
+    ))
+
+
 async def _migrate_question_answers(conn) -> None:
     """Answer-in-admin flow (Phase 6.2b): organizer_questions gets
     answer_text/answered_at/answered_by. Idempotent: columns added only
@@ -224,4 +256,5 @@ async def init_db(bind=None) -> None:
         await _migrate_recurrence(conn)
         await _migrate_feedback(conn)
         await _migrate_question_answers(conn)
+        await _migrate_gto_content(conn)
         await _seed_info_pages(conn)

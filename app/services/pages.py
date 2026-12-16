@@ -6,11 +6,14 @@ keeps explicit placeholder entries the admin replaces in the edit form.
 """
 import json
 import logging
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import InfoPage, PageNotificationLog, PageSubscription, User
+from ..models import Event, InfoPage, PageNotificationLog, PageSubscription, User
+from .events import block_matches_clause, visible_events_clause
+from .recurrence import is_recurring, upcoming_occurrences
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +62,7 @@ _GTO_BODY = """Информация о записи на сдачу нормат
 
 Расписание и адреса площадок ВФСК ГТО — по ссылке ниже.
 
-Контакты клуба и разбивка нормативов по возрастам и ступеням будут добавлены администратором."""
+Нормативы ГТО по возрастам и ступеням — на официальном сайте ГТО."""
 
 SEED_PAGES: list[dict] = [
     {
@@ -71,6 +74,7 @@ SEED_PAGES: list[dict] = [
                 "label": "Расписание и адреса площадок ВФСК ГТО",
                 "url": "https://gto-balashikha.ru/raspisaniye-i-adresa-ploshchadok-vfsk-gto",
             },
+            {"label": "Нормативы ГТО", "url": "https://www.gto.ru/normativy/"},
         ],
     },
     {
@@ -170,13 +174,41 @@ async def list_page_subscribers(session: AsyncSession, slug: str) -> list[User]:
     )).scalars())
 
 
+async def list_red_machine_events(session: AsyncSession) -> list[tuple[datetime, Event]]:
+    """Next sessions of the named program, not the entire ice block."""
+    now = datetime.now(timezone.utc)
+    stmt = (
+        select(Event)
+        .where(*visible_events_clause(), Event.event_type == "mass", block_matches_clause("ice"))
+    )
+    sessions = []
+    for event in (await session.execute(stmt)).scalars():
+        if "красная машина" not in " ".join(event.title.casefold().split()):
+            continue
+        if is_recurring(event):
+            for occurrence in await upcoming_occurrences(session, event, now=now):
+                if occurrence.status != "cancelled":
+                    sessions.append((occurrence.starts_at, event))
+        elif (event.starts_at.replace(tzinfo=event.starts_at.tzinfo or timezone.utc)) > now:
+            sessions.append((event.starts_at, event))
+    sessions.sort(key=lambda item: item[0].replace(tzinfo=item[0].tzinfo or timezone.utc))
+    return sessions[:5]
+
+
 def page_update_text(page: InfoPage) -> str:
     """Broadcast text: fixed header + the page's current links (the part that
     actually rotates week to week)."""
     lines = [f"Обновление: {page.title}", ""]
-    for link in parse_links(page):
+    for link in published_page_links(page):
         lines.append(f"🔗 {link.get('label') or 'Ссылка'}: {link['url']}")
     return "\n".join(lines)
+
+
+def published_page_links(page: InfoPage) -> list[dict]:
+    """Keep editable registration placeholders out of public messages."""
+    return [link for link in parse_links(page)
+            if isinstance(link['url'], str)
+            and not (page.slug == RED_MACHINE_SLUG and link['url'].startswith('https://placeholder.example/'))]
 
 
 async def notify_page_subscribers(session: AsyncSession, client, slug: str) -> tuple[int, int]:

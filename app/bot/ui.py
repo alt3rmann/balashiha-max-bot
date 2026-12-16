@@ -917,23 +917,41 @@ INFO_PAGE_BACK_TARGETS = {
 }
 
 
-def info_page_view(page, *, subscribed: bool = False, back: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+def info_page_view(page, *, subscribed: bool = False, back: str | None = None,
+                   events: list | None = None) -> tuple[str, list[dict[str, Any]]]:
     """Content page screen: title, body trimmed to TEXT_LIMIT, links as text
     lines (MAX has no link buttons in this codebase), plus the tracking
     toggle on the red-machine page only. «Назад» goes to the fixed parent of
     the entry point (`back` code: mass / ice), defaulting to the menu for
     legacy links."""
     lines = [page.title, ""]
-    for link in services.parse_page_links(page):
+    page_links = services.published_page_links(page)
+    for link in page_links:
         lines.append(f"🔗 {link.get('label') or 'Ссылка'}: {link['url']}")
-    if services.parse_page_links(page):
+    if page_links:
         lines.append("")
+    schedule = []
+    if events is not None:
+        schedule = ["", "📅 Актуальное расписание:"]
+        for starts_at, event in events:
+            entry = f"• {fmt_dt(starts_at, '%d.%m %H:%M')} · {event.title[:120]}"
+            link = event.registration or event.url
+            if link:
+                entry += f"\n  🔗 {link}"
+            if sum(len(line) + 1 for line in lines + schedule) + len(entry) + 1 > TEXT_LIMIT:
+                if link:
+                    schedule.append(entry.split("\n", 1)[0])
+                break
+            schedule.append(entry)
+        if not events:
+            schedule.append("Ближайших тренировок в афише пока нет.")
     body = (page.body or "").strip()
-    budget = TEXT_LIMIT - sum(len(x) + 1 for x in lines) - 10
+    budget = TEXT_LIMIT - sum(len(x) + 1 for x in lines + schedule) - 10
     if len(body) > budget:
         body = body[: max(0, budget)].rstrip() + "…"
     if body:
         lines.append(body)
+    lines.extend(schedule)
 
     rows: list[list[dict[str, Any]]] = []
     if page.slug in TRACKABLE_PAGE_SLUGS:

@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.db import init_db
-from app.models import InfoPage, PageNotificationLog, PageSubscription, User
+from app.models import Event, EventOccurrence, InfoPage, OccurrenceStatus, PageNotificationLog, PageSubscription, User
 
 
 async def _slugs(session):
@@ -58,9 +58,63 @@ async def test_seed_content_from_tz(session):
     assert any("yclients.com" in l["url"] for l in json.loads(arena.links))
     gto = (await session.execute(select(InfoPage).where(InfoPage.slug == "gto"))).scalar_one()
     assert any("gto-balashikha.ru" in l["url"] for l in json.loads(gto.links))
+    assert any(l["url"] == "https://www.gto.ru/normativy/" for l in json.loads(gto.links))
+    assert "Контакты клуба" not in gto.body
 
 
-# ---------- subscriptions service ----------
+async def test_red_machine_events_are_data_driven(session):
+    from datetime import datetime, timedelta, timezone
+    from app.bot.handler import handle_update
+
+    await init_db(bind=session.bind)
+    now = datetime.now(timezone.utc)
+    series = Event(
+        external_id="red-test", title="Красная машина: тренировка", block="ice",
+        event_type="mass", category="хоккей", starts_at=now - timedelta(days=7),
+        recurrence_kind="weekly", is_active=True,
+    )
+    session.add(series)
+    session.add(Event(
+        external_id="other-ice", title="Массовое катание", block="ice",
+        event_type="mass", starts_at=now + timedelta(days=1),
+        is_active=True,
+    ))
+    await session.flush()
+    live = (now + timedelta(days=2)).replace(hour=6, minute=15)
+    cancelled = (now + timedelta(days=1)).replace(hour=7, minute=45)
+    session.add_all([
+        EventOccurrence(event_id=series.id, starts_at=cancelled, status=OccurrenceStatus.cancelled),
+        EventOccurrence(event_id=series.id, starts_at=live),
+    ])
+    await session.commit()
+    client = _FakeClient()
+    for payload in ("pg:ice-red-machine:ice", "pg:sub:ice-red-machine:ice"):
+        await handle_update(session, _callback_update(payload), client)
+        text = client.screens[-1]["text"]
+        assert "Красная машина: тренировка" in text and "09:15" in text
+        assert "Массовое катание" not in text and "10:45" not in text
+        assert "placeholder.example" not in text
+
+
+async def test_info_page_view_renders_current_event_schedule():
+    from datetime import datetime, timezone
+    from app.bot import ui
+
+    class P:
+        slug = "ice-red-machine"
+        title = "Красная машина ДВОР"
+        body = "Описание"
+        links = "[]"
+
+    event = type("E", (), {
+        "title": "Тренировка на катке", "starts_at": datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc),
+        "registration": "https://example.com/new", "url": None,
+    })()
+    text, _ = ui.info_page_view(P(), events=[(event.starts_at, event)])
+    assert "Актуальное расписание" in text
+    assert "Тренировка на катке" in text
+    assert "https://example.com/new" in text
+
 
 async def _user(session, max_id=1001):
     user = User(max_user_id=max_id, username="u")
@@ -330,6 +384,7 @@ async def test_notify_subscribers_sends_only_to_subs_and_logs(session):
     uid, text, _ = client.sent[0]
     assert uid == 3001
     assert "Красная машина" in text
+    assert "placeholder.example" not in text
     logs = (await session.execute(select(PageNotificationLog))).scalars().all()
     assert len(logs) == 1
     assert logs[0].user_id == u_sub.id

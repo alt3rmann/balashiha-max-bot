@@ -10,6 +10,7 @@ from .feedback import add_organizer_question, save_rating, save_feedback_comment
 from .pages import (
     get_page_by_slug, is_page_subscribed, list_page_subscribers,
     notify_page_subscribers, parse_links as parse_page_links, toggle_page_subscription,
+    list_red_machine_events, published_page_links,
 )
 from . import inbox
 
