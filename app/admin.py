@@ -468,7 +468,13 @@ async def _apply_recurrence(session: AsyncSession, ev: Event, rec: dict | None) 
         return
     from .services.recurrence import regenerate_future, set_manual_dates
     if ev.recurrence_kind == "manual":
-        await set_manual_dates(session, ev, rec["manual_dates"])
+        # The edit form does not round-trip already created dates (they live in
+        # the occurrences table, removable one by one). An empty manual_dates
+        # input therefore means "dates unchanged", NOT "delete everything" —
+        # passing it to set_manual_dates would wipe the whole future series,
+        # which is exactly how the longevity events vanished from the afisha.
+        if rec["manual_dates"]:
+            await set_manual_dates(session, ev, rec["manual_dates"], keep_existing=True)
     else:
         await regenerate_future(session, ev)
 

@@ -174,9 +174,13 @@ async def regenerate_future(session: AsyncSession, event: Event, now: datetime |
 
 async def set_manual_dates(
     session: AsyncSession, event: Event, dates: list[datetime], now: datetime | None = None,
+    keep_existing: bool = False,
 ) -> int:
     """Manual series: make future untouched rows equal `dates`. Touched rows
-    (cancelled/moved/edited) and the past survive. Returns count created."""
+    (cancelled/moved/edited) and the past survive. Returns count created.
+    With keep_existing=True rows absent from `dates` are kept too — the edit
+    form uses this because it never round-trips existing dates, so the input
+    is purely additive there."""
     now = _aware(now) or datetime.now(timezone.utc)
     wanted = {_aware(d) for d in dates if _aware(d) > now}
     rows = await _rows(session, event)
@@ -186,7 +190,7 @@ async def set_manual_dates(
             continue
         if start in wanted:
             occ.ends_at = _ends(event, start)
-        else:
+        elif not keep_existing:
             await session.delete(occ)
     taken = _taken_slots([o for o in rows if o in session])
     created = 0
@@ -285,6 +289,40 @@ async def sync_event_start(session: AsyncSession, event: Event, now: datetime | 
         event.starts_at = start
         event.ends_at = _aware(occ.ends_at)
         await session.commit()
+
+
+async def repair_manual_series(session: AsyncSession, now: datetime | None = None) -> int:
+    """Self-healing pass: a manual series whose Event.starts_at is still in
+    the future but has no occurrence rows at all is invisible in the afisha
+    (recurring entries without upcoming dates are dropped). This state only
+    appears when the form roundtrip lost the picked dates; materialise the
+    starts_at row so the event shows up instead of silently vanishing.
+    Returns the number of series repaired."""
+    from ..models import EventStatus
+    now = _aware(now) or datetime.now(timezone.utc)
+    events = list((await session.execute(
+        select(Event).where(
+            Event.recurrence_kind == "manual",
+            Event.deleted_at.is_(None),
+            Event.status.not_in([EventStatus.archive, EventStatus.cancelled]),
+            Event.starts_at > now,
+        )
+    )).scalars())
+    repaired = 0
+    for ev in events:
+        rows = await _rows(session, ev)
+        if any(_aware(o.starts_at) > now for o in rows):
+            continue
+        if rows:
+            # past rows exist: the series simply ran out — nothing to repair
+            continue
+        start = _aware(ev.starts_at)
+        session.add(EventOccurrence(event_id=ev.id, starts_at=start, ends_at=_ends(ev, start)))
+        repaired += 1
+    if repaired:
+        await session.commit()
+        logger.warning("recurrence: repaired %d manual series without occurrences", repaired)
+    return repaired
 
 
 async def rolling_extend(session: AsyncSession, now: datetime | None = None) -> int:

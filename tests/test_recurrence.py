@@ -283,6 +283,28 @@ async def test_set_manual_dates(session):
     assert all(_aware(o.ends_at) - _aware(o.starts_at) == timedelta(minutes=90) for o in rows)
 
 
+async def test_repair_manual_series(session):
+    """A manual series with future starts_at but zero occurrence rows (the
+    form-roundtrip data loss Anna hit) gets one row materialised at starts_at;
+    series that already have rows or ran their course are untouched."""
+    from app.services.recurrence import repair_manual_series
+    future = datetime(2030, 6, 10, 10, 0, tzinfo=MSK).astimezone(timezone.utc)
+    broken = _series(ext="broken", recurrence_kind="manual", recurrence_days=None, starts_at=future)
+    ok = _series(ext="ok", recurrence_kind="manual", recurrence_days=None, starts_at=future)
+    session.add_all([broken, ok])
+    await session.commit()
+    # ok series has its own future row; broken has none at all
+    session.add(EventOccurrence(
+        event_id=ok.id, starts_at=datetime(2030, 6, 5, 7, 0, tzinfo=timezone.utc)))
+    await session.commit()
+    assert await repair_manual_series(session, now=NOW) == 1
+    rows = await _occs(session, broken)
+    assert len(rows) == 1
+    assert _aware(rows[0].starts_at) == _aware(broken.starts_at)
+    # idempotent: the second pass repairs nothing
+    assert await repair_manual_series(session, now=NOW) == 0
+
+
 async def test_rolling_extend_and_start_sync(session):
     from app.services.recurrence import rolling_extend
     ev = _series()

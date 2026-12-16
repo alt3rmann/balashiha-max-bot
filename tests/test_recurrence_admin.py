@@ -120,6 +120,33 @@ async def test_create_manual_dates(client, session, admin_creds):
     assert f'value="{d2.strftime("%Y-%m-%dT%H:%M")}"' in r.text  # prefilled manual date
 
 
+async def test_edit_manual_without_dates_keeps_series(client, session, admin_creds):
+    """Regression for the longevity incident: re-saving a manual event whose
+    date input is empty must NOT wipe the occurrences (the edit form does not
+    round-trip existing dates, so empty input means 'unchanged')."""
+    await _login(client)
+    d1, d2 = _future_local(3, 10, 0), _future_local(10, 11, 15)
+    data = {**BASE, "starts_at": d1.strftime("%Y-%m-%dT%H:%M"), "recurrence_kind": "manual",
+            "manual_dates": [d1.strftime("%Y-%m-%dT%H:%M"), d2.strftime("%Y-%m-%dT%H:%M")]}
+    r = await client.post("/admin/events/new", data=data, follow_redirects=False)
+    assert r.status_code == 303
+    ev = (await session.execute(select(Event))).scalar_one()
+    assert len(await _occs(session, ev)) == 2
+    # re-save with NO manual_dates input at all — the edit-form shape
+    r = await client.post(f"/admin/events/{ev.id}/edit", data={
+        **BASE, "starts_at": d1.strftime("%Y-%m-%dT%H:%M"), "recurrence_kind": "manual"},
+        follow_redirects=False)
+    assert r.status_code == 303
+    assert len(await _occs(session, ev)) == 2
+    # adding one new date on the next edit keeps the existing two
+    d3 = _future_local(15, 9, 0)
+    r = await client.post(f"/admin/events/{ev.id}/edit", data={
+        **BASE, "starts_at": d1.strftime("%Y-%m-%dT%H:%M"), "recurrence_kind": "manual",
+        "manual_dates": [d3.strftime("%Y-%m-%dT%H:%M")]}, follow_redirects=False)
+    assert r.status_code == 303
+    assert len(await _occs(session, ev)) == 3
+
+
 async def test_edit_series_days_regenerates_keeping_cancelled(client, session, admin_creds):
     await _login(client)
     ev = await _create_weekly(client, session)

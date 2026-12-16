@@ -103,9 +103,10 @@ async def archive_finished_events() -> None:
 
 async def extend_recurring_events() -> None:
     """Slow lane: keep weekly series materialised GENERATION_HORIZON_WEEKS ahead."""
-    from app.services.recurrence import rolling_extend
+    from app.services.recurrence import repair_manual_series, rolling_extend
 
     async with SessionLocal() as session:
+        await repair_manual_series(session)
         await rolling_extend(session)
 
 
