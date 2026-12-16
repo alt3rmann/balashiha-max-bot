@@ -858,7 +858,7 @@ def event_card(
                 break
         if rem_row:
             rows.append(rem_row)
-        lines.append("\n🔔 — напомнить про конкретную дату")
+        lines.append("\n🔔 — напомнить про конкретную дату (кнопки идут в том же порядке, что и даты выше)")
 
     rows.append([cb("◀️ К списку", _back_payload(back)), cb("🏠 Меню", "menu")])
     return "\n".join(lines), keyboard(*rows)
@@ -926,10 +926,6 @@ def info_page_view(page, *, subscribed: bool = False, back: str | None = None,
     legacy links."""
     lines = [page.title, ""]
     page_links = services.published_page_links(page)
-    for link in page_links:
-        lines.append(f"🔗 {link.get('label') or 'Ссылка'}: {link['url']}")
-    if page_links:
-        lines.append("")
     schedule = []
     if events is not None:
         schedule = ["", "📅 Актуальное расписание:"]
@@ -946,11 +942,15 @@ def info_page_view(page, *, subscribed: bool = False, back: str | None = None,
         if not events:
             schedule.append("Ближайших тренировок в афише пока нет.")
     body = (page.body or "").strip()
-    budget = TEXT_LIMIT - sum(len(x) + 1 for x in lines + schedule) - 10
+    link_lines = [f"🔗 {link.get('label') or 'Ссылка'}: {link['url']}" for link in page_links]
+    budget = TEXT_LIMIT - sum(len(x) + 1 for x in lines + link_lines + schedule) - 10
     if len(body) > budget:
         body = body[: max(0, budget)].rstrip() + "…"
     if body:
         lines.append(body)
+    if link_lines:
+        lines.append("")
+        lines.extend(link_lines)
     lines.extend(schedule)
 
     rows: list[list[dict[str, Any]]] = []
